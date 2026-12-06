@@ -23,13 +23,20 @@ Warmup and bots are ignored. Strengths and weaknesses compare your numbers to ro
 
 ## Using it
 
-1. Download a match in CS2 (Watch → Your Matches → download). Demos land in
-   `Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\replays`.
-2. Click **+ Add demos** or drop `.dem` / `.dem.zst` files on the window.
+1. Download your matches (CS2: Watch → Your Matches; FACEIT: match room → Watch demo).
+   CS2 saves them in `Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\replays`.
+2. Click **+ Add demos** and select as many `.dem` / `.dem.zst` files as you like, click **Add folder**
+   to add every demo in a folder, or drop files and folders on the window.
 3. Pick yourself from the list of players once; the app remembers it.
 
-Each demo is parsed once (a couple of seconds) and the results are cached, so reopening is instant.
-Click a demo in the sidebar to see just that match, or **All matches** for the combined view.
+Demos are parsed two at a time (a second or two each) and the results are cached, so reopening is instant.
+
+The sidebar lists matches newest first as **map · score**, with a **W / L / T** badge from your side's
+point of view, and the date. Demos don't store when the match was played, so the date is the file's
+date (the earlier of created and modified), which is usually when you downloaded it.
+
+- **All matches** combines your last 10, 20 or 30 matches, or every match (picker at the top right).
+- Click a match to see stats for that game only.
 
 ## Building
 

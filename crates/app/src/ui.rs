@@ -8,7 +8,8 @@ use gpui::{
     Hsla, Rgba, SharedString, Window,
 };
 
-use crate::{AimApp, Scope, Status};
+use crate::storage::{DemoSummary, Outcome};
+use crate::{AimApp, Demo, Scope, Status, RANGE_CHOICES};
 
 mod color {
     pub const BG: u32 = 0x111318;
@@ -38,6 +39,32 @@ fn pretty_map(map: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
         None => "Unknown map".into(),
     }
+}
+
+fn range_label(n: Option<u32>) -> String {
+    n.map_or("Every match".into(), |n| format!("Last {n}"))
+}
+
+fn record_text(w: u32, l: u32, t: u32) -> String {
+    if t > 0 {
+        format!("{w}W {l}L {t}T")
+    } else {
+        format!("{w}W {l}L")
+    }
+}
+
+fn outcome_badge(o: Outcome) -> (&'static str, u32) {
+    match o {
+        Outcome::Win => ("W", color::GOOD),
+        Outcome::Loss => ("L", color::BAD),
+        Outcome::Tie => ("T", color::MUTED),
+    }
+}
+
+fn date_text(d: &Demo) -> String {
+    d.date
+        .map(|t| t.format("%a %-d %b %Y, %H:%M").to_string())
+        .unwrap_or_else(|| "Unknown date".into())
 }
 
 fn section(title: &str) -> Div {
@@ -78,46 +105,67 @@ impl Render for AimApp {
 
 impl AimApp {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let add_button = div()
-            .id("add-demos")
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .bg(c(color::ACCENT))
-            .text_color(c(color::BG))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.9))
-            .child("+ Add demos")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.prompt_add_demos(cx)));
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .when(primary, |d| d.bg(c(color::ACCENT)).text_color(c(color::BG)))
+                .when(!primary, |d| d.border_1().border_color(c(color::BORDER)))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .child(label)
+        };
+        let buttons = div()
+            .flex()
+            .gap_2()
+            .child(button("add-demos", "+ Add demos", true).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.prompt_add_demos(false, cx)),
+            ))
+            .child(button("add-folder", "Add folder", false).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.prompt_add_demos(true, cx)),
+            ));
 
+        let all_sub = match self.record(Scope::All) {
+            Some((w, l, t)) if w + l + t > 0 => format!(
+                "{} · {}",
+                range_label(self.settings.last_n),
+                record_text(w, l, t)
+            ),
+            _ => range_label(self.settings.last_n),
+        };
         let all_item = self.sidebar_item(
-            "scope-all".into(),
             "All matches".into(),
-            match self.demos.len() {
-                1 => "1 demo".to_string(),
-                n => format!("{n} demos"),
-            },
+            all_sub,
+            None,
             self.scope == Scope::All,
             None,
             cx,
         );
 
         let demo_items: Vec<AnyElement> = self
-            .demos
-            .iter()
-            .enumerate()
-            .map(|(ix, d)| {
-                let (title, sub) = match &d.status {
-                    Status::Ready(s) => (pretty_map(&s.map), d.file_name.clone()),
-                    Status::Queued => (d.file_name.clone(), "Waiting…".into()),
-                    Status::Analyzing => (d.file_name.clone(), "Analysing…".into()),
-                    Status::Failed(e) => (d.file_name.clone(), format!("Failed: {e}")),
+            .demos_by_date()
+            .into_iter()
+            .map(|ix| {
+                let d = &self.demos[ix];
+                let (title, sub, badge) = match &d.status {
+                    Status::Ready(s) => {
+                        let (title, badge) = self.match_title(s);
+                        (title, date_text(d), badge)
+                    }
+                    Status::Queued => (d.file_name.clone(), "Waiting…".into(), None),
+                    Status::Analyzing => (d.file_name.clone(), "Analysing…".into(), None),
+                    Status::Failed(e) => (d.file_name.clone(), format!("Failed: {e}"), None),
                 };
                 self.sidebar_item(
-                    SharedString::from(format!("demo-{ix}")),
                     title,
                     sub,
+                    badge,
                     self.scope == Scope::Demo(ix),
                     Some(ix),
                     cx,
@@ -129,7 +177,7 @@ impl AimApp {
         div()
             .flex()
             .flex_col()
-            .w(px(260.))
+            .w(px(280.))
             .h_full()
             .flex_none()
             .bg(c(color::PANEL))
@@ -147,7 +195,7 @@ impl AimApp {
                             .font_weight(FontWeight::BOLD)
                             .child("CS2 Aim Tracker"),
                     )
-                    .child(add_button),
+                    .child(buttons),
             )
             .child(
                 div()
@@ -164,16 +212,33 @@ impl AimApp {
             )
     }
 
+    /// "Ancient · 13–4" plus a W/L/T badge when we know which side you were on.
+    fn match_title(&self, s: &DemoSummary) -> (String, Option<(&'static str, u32)>) {
+        let map = pretty_map(&s.map);
+        if let Some((mine, theirs, outcome)) = self.settings.me.and_then(|me| s.result_for(me)) {
+            return (
+                format!("{map} · {mine}–{theirs}"),
+                Some(outcome_badge(outcome)),
+            );
+        }
+        match s.score {
+            Some(sc) => (format!("{map} · CT {}–{} T", sc.ct, sc.t), None),
+            None => (map, None),
+        }
+    }
+
     fn sidebar_item(
         &self,
-        id: SharedString,
         title: String,
         subtitle: String,
+        badge: Option<(&'static str, u32)>,
         selected: bool,
         demo_ix: Option<usize>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let scope = demo_ix.map_or(Scope::All, Scope::Demo);
+        let id =
+            SharedString::from(demo_ix.map_or("scope-all".to_string(), |ix| format!("demo-{ix}")));
         let mut row = div()
             .id(id.clone())
             .flex()
@@ -205,7 +270,19 @@ impl AimApp {
                             .truncate()
                             .child(subtitle),
                     ),
-            );
+            )
+            .when_some(badge, |d, (label, col)| {
+                d.child(
+                    div()
+                        .px_2()
+                        .rounded_sm()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .bg(Hsla::from(c(col)).opacity(0.18))
+                        .text_color(c(col))
+                        .child(label),
+                )
+            });
         if let Some(ix) = demo_ix {
             row = row.child(
                 div()
@@ -224,19 +301,66 @@ impl AimApp {
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let scope_title = match self.scope {
-            Scope::All => "All matches".to_string(),
-            Scope::Demo(i) => match self.demos.get(i).map(|d| &d.status) {
-                Some(Status::Ready(s)) => {
-                    format!("{} · {}", pretty_map(&s.map), self.demos[i].file_name)
+        let (scope_title, scope_sub) = match self.scope {
+            Scope::All => {
+                let n = self.summaries_in_scope().len();
+                let title = match self.settings.last_n {
+                    Some(limit) => format!("Last {limit} matches"),
+                    None => "All matches".into(),
+                };
+                let mut sub = format!("{n} {} analysed", if n == 1 { "match" } else { "matches" });
+                if let Some((w, l, t)) = self.record(Scope::All).filter(|r| r.0 + r.1 + r.2 > 0) {
+                    sub = format!("{sub} · {}", record_text(w, l, t));
                 }
-                _ => self
-                    .demos
-                    .get(i)
-                    .map(|d| d.file_name.clone())
-                    .unwrap_or_default(),
+                (title, sub)
+            }
+            Scope::Demo(i) => match self.demos.get(i) {
+                Some(d) => match d.summary() {
+                    Some(s) => {
+                        let (title, badge) = self.match_title(s);
+                        let result = match badge.map(|b| b.0) {
+                            Some("W") => " · Win",
+                            Some("L") => " · Loss",
+                            Some("T") => " · Tie",
+                            _ => "",
+                        };
+                        (
+                            format!("{title}{result}"),
+                            format!("{} · {}", date_text(d), d.file_name),
+                        )
+                    }
+                    None => (d.file_name.clone(), String::new()),
+                },
+                None => (String::new(), String::new()),
             },
         };
+
+        let range_picker = (self.scope == Scope::All).then(|| {
+            div()
+                .flex()
+                .gap_1()
+                .children(RANGE_CHOICES.iter().map(|&n| {
+                    let selected = self.settings.last_n == n;
+                    div()
+                        .id(SharedString::from(format!("range-{}", n.unwrap_or(0))))
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(c(if selected {
+                            color::ACCENT
+                        } else {
+                            color::BORDER
+                        }))
+                        .when(selected, |d| d.text_color(c(color::ACCENT)))
+                        .hover(|s| s.bg(c(color::PANEL_HOVER)))
+                        .child(n.map_or("All".to_string(), |n| format!("Last {n}")))
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_last_n(n, cx)),
+                        )
+                }))
+        });
 
         let body: AnyElement = if self.demos.is_empty() {
             empty_state().into_any_element()
@@ -252,6 +376,7 @@ impl AimApp {
             .flex()
             .flex_col()
             .flex_1()
+            .min_w(px(0.))
             .h_full()
             .overflow_y_scroll()
             .p_6()
@@ -264,18 +389,18 @@ impl AimApp {
                     .gap_4()
                     .child(
                         div()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child(scope_title),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(scope_title),
+                            )
+                            .child(div().text_color(c(color::MUTED)).child(scope_sub)),
                     )
-                    .when_some(self.my_stats(), |d, s| {
-                        d.child(div().text_color(c(color::MUTED)).child(format!(
-                            "{} · {} {}",
-                            s.name,
-                            s.matches,
-                            if s.matches == 1 { "match" } else { "matches" }
-                        )))
-                    }),
+                    .children(range_picker),
             )
             .child(body)
             .when(self.my_stats().is_some(), |d| {
@@ -458,6 +583,8 @@ fn render_insights(stats: &PlayerAimStats) -> impl IntoElement {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap_1()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(i.title))
                             .child(div().text_color(c(color::MUTED)).child(i.detail)),

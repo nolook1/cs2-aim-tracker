@@ -9,6 +9,44 @@ pub type SteamId = u64;
 pub struct PlayerInfo {
     pub steam_id: SteamId,
     pub name: String,
+    /// Team the player was on at the end of the match.
+    #[serde(default)]
+    pub team: Team,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum Team {
+    #[default]
+    Unknown,
+    T,
+    Ct,
+}
+
+impl Team {
+    pub fn from_num(n: i32) -> Self {
+        match n {
+            2 => Self::T,
+            3 => Self::Ct,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Final score of the match, by side at the end of the game.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Score {
+    pub t: i32,
+    pub ct: i32,
+}
+
+impl Score {
+    pub fn for_team(&self, team: Team) -> Option<(i32, i32)> {
+        match team {
+            Team::T => Some((self.t, self.ct)),
+            Team::Ct => Some((self.ct, self.t)),
+            Team::Unknown => None,
+        }
+    }
 }
 
 /// One bullet (or one shotgun blast) fired by a player.
@@ -76,6 +114,7 @@ impl HitGroup {
 pub struct MatchData {
     pub map: String,
     pub tick_rate: f32,
+    pub score: Option<Score>,
     pub players: Vec<PlayerInfo>,
     pub shots: Vec<Shot>,
     pub hits: Vec<Hit>,

@@ -51,13 +51,18 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
     let mut players: Vec<PlayerInfo> = c
         .players
         .into_iter()
-        .map(|(steam_id, name)| PlayerInfo { steam_id, name })
+        .map(|(steam_id, name)| PlayerInfo {
+            steam_id,
+            name,
+            team: c.teams.get(&steam_id).copied().unwrap_or_default(),
+        })
         .collect();
     players.sort_by_key(|p| p.name.to_lowercase());
 
     Ok(MatchData {
         map: c.map,
         tick_rate,
+        score: c.score,
         players,
         shots: c.shots,
         hits: c.hits,
@@ -69,6 +74,9 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
 struct Collector {
     map: String,
     players: HashMap<SteamId, String>,
+    /// Latest known team per player.
+    teams: HashMap<SteamId, Team>,
+    score: Option<Score>,
     shots: Vec<Shot>,
     hits: Vec<Hit>,
     kills: Vec<Kill>,
@@ -86,9 +94,54 @@ impl Collector {
         Ok(())
     }
 
+    /// Records each player's team and the team scores. Run on every round end
+    /// and once more when the demo ends, so we keep the last values even if
+    /// entities are already gone at the very end.
+    fn snapshot_teams(&mut self, ctx: &Context) {
+        let mut score = Score::default();
+        let mut found = false;
+        for e in ctx.entities().iter() {
+            match e.class().name() {
+                "CCSTeam" => {
+                    let num: i32 = prop(e, "m_iTeamNum").unwrap_or(0);
+                    let pts: i32 = prop(e, "m_iScore").unwrap_or(0);
+                    match Team::from_num(num) {
+                        Team::T => (score.t, found) = (pts, true),
+                        Team::Ct => (score.ct, found) = (pts, true),
+                        Team::Unknown => {}
+                    }
+                }
+                "CCSPlayerController" => {
+                    let id: u64 = prop(e, "m_steamID").unwrap_or(0);
+                    let team = Team::from_num(prop(e, "m_iTeamNum").unwrap_or(0));
+                    if id != 0 && team != Team::Unknown {
+                        self.teams.insert(id, team);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found {
+            self.score = Some(score);
+        }
+    }
+
+    #[on_stop]
+    fn on_stop(&mut self, ctx: &Context) -> ObserverResult {
+        self.snapshot_teams(ctx);
+        Ok(())
+    }
+
     #[on_game_event]
     fn on_game_event(&mut self, ctx: &Context, ge: &GameEvent) -> ObserverResult {
         let name = ge.name();
+        if matches!(
+            name,
+            "round_end" | "round_officially_ended" | "cs_win_panel_match"
+        ) {
+            self.snapshot_teams(ctx);
+            return Ok(());
+        }
         if !matches!(name, "weapon_fire" | "player_hurt" | "player_death") {
             return Ok(());
         }
@@ -190,6 +243,13 @@ fn is_warmup(ctx: &Context) -> bool {
         .and_then(|e| e.get_property("m_pGameRules.m_bWarmupPeriod").ok())
         .and_then(|v| TryInto::<bool>::try_into(v).ok())
         .unwrap_or(false)
+}
+
+fn prop<T>(e: &Entity, name: &str) -> Option<T>
+where
+    for<'a> &'a FieldValue: TryInto<T>,
+{
+    e.get_property(name).ok()?.try_into().ok()
 }
 
 fn get_i32(ge: &GameEvent, key: &str) -> Option<i32> {

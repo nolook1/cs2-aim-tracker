@@ -260,14 +260,17 @@ mod tests {
         MatchData {
             map: "de_test".into(),
             tick_rate: 64.0,
+            score: None,
             players: vec![
                 PlayerInfo {
                     steam_id: 1,
                     name: "me".into(),
+                    team: Team::T,
                 },
                 PlayerInfo {
                     steam_id: 2,
                     name: "enemy".into(),
+                    team: Team::Ct,
                 },
             ],
             // Burst 1: 3 AK bullets 6 ticks apart, first and third hit.

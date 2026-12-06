@@ -31,6 +31,11 @@ fn main() -> anyhow::Result<()> {
         data.kills.len()
     );
 
+    eprintln!("score: {:?}", data.score);
+    for p in &data.players {
+        eprintln!("  {:?} {}", p.team, p.name);
+    }
+
     for p in analyze_match(&data) {
         if only.is_some_and(|id| id != p.steam_id) {
             continue;

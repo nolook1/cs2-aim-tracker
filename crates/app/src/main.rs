@@ -13,9 +13,17 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 
-use storage::{DemoSummary, Settings};
+use chrono::{DateTime, Local};
+use storage::{DemoSummary, Outcome, Settings};
 
 const PARSER_STACK_SIZE: usize = 64 * 1024 * 1024;
+
+/// How many demos are parsed at the same time. Each one can use a few hundred
+/// MB of memory while it's being read, so this stays small.
+const MAX_PARALLEL: usize = 2;
+
+/// Choices for the "All matches" range. `None` means every match.
+pub const RANGE_CHOICES: [Option<u32>; 4] = [Some(10), Some(20), Some(30), None];
 
 pub enum Status {
     Queued,
@@ -27,12 +35,31 @@ pub enum Status {
 pub struct Demo {
     pub path: PathBuf,
     pub file_name: String,
+    pub date: Option<DateTime<Local>>,
     pub status: Status,
+}
+
+impl Demo {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            file_name: file_name(&path),
+            date: storage::demo_date(&path),
+            path,
+            status: Status::Queued,
+        }
+    }
+
+    pub fn summary(&self) -> Option<&DemoSummary> {
+        match &self.status {
+            Status::Ready(s) => Some(s.as_ref()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// All analysed demos combined.
+    /// The most recent matches combined (how many is in `Settings::last_n`).
     All,
     /// One demo, by index into `demos`.
     Demo(usize),
@@ -42,39 +69,52 @@ pub struct AimApp {
     settings: Settings,
     demos: Vec<Demo>,
     scope: Scope,
-    /// True while a demo is being parsed in the background. Demos are parsed one
-    /// at a time because a single demo can need a few hundred MB of memory.
-    busy: bool,
+    /// Number of demos being parsed in the background right now.
+    running: usize,
 }
 
 impl AimApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let settings = storage::load_settings();
-        let demos = settings
-            .demos
-            .iter()
-            .map(|p| Demo {
-                path: p.clone(),
-                file_name: file_name(p),
-                status: Status::Queued,
-            })
-            .collect();
+        let demos = settings.demos.iter().cloned().map(Demo::new).collect();
         let mut app = Self {
             settings,
             demos,
             scope: Scope::All,
-            busy: false,
+            running: 0,
         };
+        // Files or folders passed on the command line (or via "Open with") are added too.
+        let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        if !args.is_empty() {
+            app.add_paths(args, cx);
+        }
         app.analyze_next(cx);
         app
     }
 
-    pub fn prompt_add_demos(&mut self, cx: &mut Context<Self>) {
+    pub fn me(&self) -> Option<SteamId> {
+        self.settings.me
+    }
+
+    pub fn last_n(&self) -> Option<u32> {
+        self.settings.last_n
+    }
+
+    pub fn demos(&self) -> &[Demo] {
+        &self.demos
+    }
+
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// Opens a file picker; any number of demos can be selected at once.
+    pub fn prompt_add_demos(&mut self, folders: bool, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folders,
+            directories: folders,
             multiple: true,
-            prompt: Some("Add demos".into()),
+            prompt: Some(if folders { "Add folder" } else { "Add demos" }.into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -84,21 +124,21 @@ impl AimApp {
         .detach();
     }
 
+    /// Adds demo files; folders are scanned for demos inside them.
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let mut added = false;
-        for p in paths {
-            let name = p.to_string_lossy().to_lowercase();
-            if !(name.ends_with(".dem") || name.ends_with(".dem.zst")) {
+        let files = paths.into_iter().flat_map(|p| {
+            if p.is_dir() {
+                storage::demos_in_folder(&p)
+            } else {
+                vec![p]
+            }
+        });
+        for p in files {
+            if !storage::is_demo_path(&p) || self.demos.iter().any(|d| d.path == p) {
                 continue;
             }
-            if self.demos.iter().any(|d| d.path == p) {
-                continue;
-            }
-            self.demos.push(Demo {
-                file_name: file_name(&p),
-                path: p,
-                status: Status::Queued,
-            });
+            self.demos.push(Demo::new(p));
             added = true;
         }
         if added {
@@ -127,6 +167,13 @@ impl AimApp {
         cx.notify();
     }
 
+    pub fn set_last_n(&mut self, n: Option<u32>, cx: &mut Context<Self>) {
+        self.settings.last_n = n;
+        self.scope = Scope::All;
+        self.save();
+        cx.notify();
+    }
+
     pub fn set_me(&mut self, id: SteamId, cx: &mut Context<Self>) {
         self.settings.me = Some(id);
         self.save();
@@ -140,73 +187,101 @@ impl AimApp {
         }
     }
 
-    /// Starts parsing the next queued demo, if nothing else is running.
+    /// Starts parsing queued demos, up to `MAX_PARALLEL` at a time.
     fn analyze_next(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(demo) = self
-            .demos
-            .iter_mut()
-            .find(|d| matches!(d.status, Status::Queued))
-        else {
-            return;
-        };
-        demo.status = Status::Analyzing;
-        self.busy = true;
+        while self.running < MAX_PARALLEL {
+            let Some(demo) = self
+                .demos
+                .iter_mut()
+                .find(|d| matches!(d.status, Status::Queued))
+            else {
+                return;
+            };
+            demo.status = Status::Analyzing;
+            self.running += 1;
 
-        let path = demo.path.clone();
-        let job_path = path.clone();
-        // The demo parser recurses deeply, more than the executor's worker
-        // threads allow, so it gets its own thread with a large stack.
-        let job = cx.background_executor().spawn(async move {
-            std::thread::Builder::new()
-                .name("demo-parser".into())
-                .stack_size(PARSER_STACK_SIZE)
-                .spawn(move || storage::load_or_analyze(&job_path))
-                .map_err(anyhow::Error::from)
-                .and_then(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("the parser crashed on this demo")))
+            let path = demo.path.clone();
+            let job_path = path.clone();
+            // The demo parser recurses deeply, more than the executor's worker
+            // threads allow, so it gets its own thread with a large stack.
+            let job = cx.background_executor().spawn(async move {
+                std::thread::Builder::new()
+                    .name("demo-parser".into())
+                    .stack_size(PARSER_STACK_SIZE)
+                    .spawn(move || storage::load_or_analyze(&job_path))
+                    .map_err(anyhow::Error::from)
+                    .and_then(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(anyhow::anyhow!("the parser crashed on this demo"))
+                        })
+                    })
+            });
+
+            cx.spawn(async move |this, cx| {
+                let result = job.await;
+                this.update(cx, |this, cx| {
+                    this.running -= 1;
+                    if let Some(d) = this.demos.iter_mut().find(|d| d.path == path) {
+                        d.status = match result {
+                            Ok(s) => Status::Ready(Arc::new(s)),
+                            Err(e) => Status::Failed(format!("{e:#}")),
+                        };
+                    }
+                    this.analyze_next(cx);
+                    cx.notify();
                 })
-        });
-
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                if let Some(d) = this.demos.iter_mut().find(|d| d.path == path) {
-                    d.status = match result {
-                        Ok(s) => Status::Ready(Arc::new(s)),
-                        Err(e) => Status::Failed(format!("{e:#}")),
-                    };
-                }
-                this.analyze_next(cx);
-                cx.notify();
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
-    /// Analysed demos in the current scope.
-    fn summaries_in_scope(&self) -> Vec<&DemoSummary> {
-        fn ready(d: &Demo) -> Option<&DemoSummary> {
-            match &d.status {
-                Status::Ready(s) => Some(s.as_ref()),
-                _ => None,
+    /// Demo indices sorted newest first.
+    pub fn demos_by_date(&self) -> Vec<usize> {
+        let mut ix: Vec<usize> = (0..self.demos.len()).collect();
+        ix.sort_by_key(|&i| std::cmp::Reverse(self.demos[i].date));
+        ix
+    }
+
+    /// Analysed demos in the current scope, newest first. For "All matches" this
+    /// is the last N matches you played in (or the last N of any, before you
+    /// have picked yourself).
+    pub fn summaries_in_scope(&self) -> Vec<&DemoSummary> {
+        self.summaries_for(self.scope)
+    }
+
+    pub fn summaries_for(&self, scope: Scope) -> Vec<&DemoSummary> {
+        match scope {
+            Scope::Demo(i) => self
+                .demos
+                .get(i)
+                .and_then(Demo::summary)
+                .into_iter()
+                .collect(),
+            Scope::All => {
+                let me = self.settings.me;
+                let it = self
+                    .demos_by_date()
+                    .into_iter()
+                    .filter_map(|i| self.demos[i].summary())
+                    .filter(|s| me.is_none_or(|id| s.has_player(id)));
+                match self.settings.last_n {
+                    Some(n) => it.take(n as usize).collect(),
+                    None => it.collect(),
+                }
             }
-        }
-        match self.scope {
-            Scope::All => self.demos.iter().filter_map(ready).collect(),
-            Scope::Demo(i) => self.demos.get(i).and_then(ready).into_iter().collect(),
         }
     }
 
     /// Players in scope, most matches first: `(steam_id, name, matches)`.
     pub fn players_in_scope(&self) -> Vec<(SteamId, String, u32)> {
+        // Before you've picked yourself, list players from every demo so you can.
+        let summaries: Vec<&DemoSummary> = match (self.scope, self.settings.me) {
+            (Scope::All, None) => self.demos.iter().filter_map(Demo::summary).collect(),
+            _ => self.summaries_in_scope(),
+        };
         let mut v: Vec<(SteamId, String, u32)> = Vec::new();
-        for s in self.summaries_in_scope() {
+        for s in summaries {
             for p in &s.players {
                 match v.iter_mut().find(|x| x.0 == p.steam_id) {
                     Some(x) => x.2 += 1,
@@ -234,6 +309,21 @@ impl AimApp {
             }
         }
         total
+    }
+
+    /// Wins, losses and ties for the selected player in the given scope.
+    pub fn record(&self, scope: Scope) -> Option<(u32, u32, u32)> {
+        let me = self.settings.me?;
+        let mut r = (0, 0, 0);
+        for s in self.summaries_for(scope) {
+            match s.result_for(me).map(|x| x.2) {
+                Some(Outcome::Win) => r.0 += 1,
+                Some(Outcome::Loss) => r.1 += 1,
+                Some(Outcome::Tie) => r.2 += 1,
+                None => {}
+            }
+        }
+        Some(r)
     }
 }
 
