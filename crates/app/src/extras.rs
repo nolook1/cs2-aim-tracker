@@ -122,6 +122,44 @@ fn row(cells: &[(String, f32)]) -> Div {
     )
 }
 
+/// "What to practise": one drill per weak skill.
+pub fn render_practice(stats: &PlayerAimStats) -> Option<impl IntoElement> {
+    let drills = aim_core::practice::practice(&aim_core::insights(stats));
+    if drills.is_empty() {
+        return None;
+    }
+    Some(
+        section("What to practise").child(
+            div().flex().flex_col().gap_3().children(drills.into_iter().enumerate().map(|(n, d)| {
+                panel()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(color::ACCENT))
+                                    .child(format!("{}. {}", n + 1, d.title)),
+                            )
+                            .child(div().text_xs().text_color(c(color::MUTED)).child(d.because)),
+                    )
+                    .children(d.steps.iter().map(|s| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().text_color(c(color::MUTED)).child("•"))
+                            .child(div().flex_1().min_w(px(0.)).child(*s))
+                    }))
+            })),
+        ),
+    )
+}
+
 pub fn render_utility(u: &UtilityCounts) -> impl IntoElement {
     let blind_avg = if u.enemies_flashed > 0 {
         format!(" · {:.1} s each", u.enemy_blind_secs / u.enemies_flashed as f32)

@@ -624,6 +624,7 @@ impl AimApp {
             )
             .child(render_mechanics_cards(&stats.advanced))
             .child(render_insights(stats))
+            .when_some(crate::extras::render_practice(stats), |d, p| d.child(p))
             .child(crate::extras::render_impact(&stats.impact))
             .when_some(self.render_death_review(cx), |d, r| d.child(r))
             .when_some(self.render_friends(), |d, f| d.child(f))
