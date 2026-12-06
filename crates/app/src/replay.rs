@@ -153,6 +153,21 @@ impl ReplayData {
         }
     }
 
+    /// Jumps to a few seconds before `tick` and starts playing.
+    pub fn play_from(&mut self, tick: u32) {
+        if let Some(i) = self
+            .data
+            .rounds
+            .iter()
+            .position(|r| tick >= r.start_tick && tick <= r.end_tick)
+        {
+            self.round = i;
+            let start = self.data.rounds[i].start_tick;
+            self.tick = tick.saturating_sub((5.0 * self.data.tick_rate) as u32).max(start) as f32;
+            self.playing = true;
+        }
+    }
+
     pub fn seek_fraction(&mut self, f: f32) {
         let (a, b) = self.round_range();
         self.tick = a as f32 + (b - a) as f32 * f.clamp(0.0, 1.0);

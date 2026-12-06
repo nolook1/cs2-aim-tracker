@@ -26,6 +26,10 @@ with plain-language strengths and weaknesses. Everything runs locally.
 | Trading | Only counts trades that were possible: someone saw the killer within 3 s or was within about 12 m. Shows how often a teammate was in position when you died, how many of those deaths were traded, and how many of your own trade chances you took |
 | Where you die | Map callouts where you die most, and how many of those deaths had nobody in position to trade |
 | Map and side filters | In "All matches", narrow every number to one map and/or to T side or CT side |
+| Round impact | ADR, KAST, K/D, multi-kills, and your results in eco / half-buy / full-buy rounds |
+| Utility | Enemies blinded per flash, team flashes, flash assists, HE and fire damage, grenades thrown, dying with grenades |
+| Friends | In "All matches", your numbers side by side with teammates you played at least 2 of the shown matches with |
+| Death review | On a single match: every death with round, spot, killer, and what went wrong (never saw them, alone, flashed, crosshair off, shooting on the move, grenades unused), with a Watch button that opens the replay 5 s before |
 
 Everything is also split by weapon where it makes sense. Warmup and bots are ignored.
 "Came into view" uses the game's own line-of-sight flag (the one the radar uses), so it is the
@@ -92,6 +96,11 @@ date (the earlier of created and modified), which is usually when you downloaded
 
 - **All matches** combines your last 10, 20 or 30 matches, or every match (picker at the top right).
 - Click a match to see stats for that game only.
+
+## Windows download
+
+Every push builds `CS2-Aim-Tracker.exe` with GitHub Actions (Actions tab → latest "Windows build" run →
+Artifacts). Pushing a tag such as `v0.1.0` also publishes it as a release.
 
 ## Building
 

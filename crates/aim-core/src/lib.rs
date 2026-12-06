@@ -3,6 +3,8 @@
 
 pub mod advanced;
 pub mod heat;
+pub mod impact;
+pub mod review;
 pub mod insights;
 pub mod metrics;
 pub mod model;

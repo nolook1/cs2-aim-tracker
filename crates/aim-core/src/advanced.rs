@@ -205,7 +205,7 @@ const CONTACT_LOOKBACK_SECS: f32 = 2.0;
 /// Start of the stretch in which `me` could see `enemy`, ending at `end`.
 /// `None` if they weren't visible near `end`, or were visible for the whole
 /// look-back window (then we can't tell when contact began).
-fn contact_tick(
+pub(crate) fn contact_tick(
     data: &MatchData,
     me: SteamId,
     enemy: SteamId,
@@ -234,6 +234,57 @@ fn contact_tick(
     earliest
 }
 
+/// The team a player was on around `tick` (looking back up to a second).
+pub(crate) fn team_near(data: &MatchData, id: SteamId, tick: u32) -> Option<Team> {
+    (0..=64u32).find_map(|back| {
+        let t = tick.checked_sub(back)?;
+        data.state_at(t, id).map(|s| s.team)
+    })
+}
+
+/// Could `who` realistically trade a kill by `killer` at `tick`? They must be
+/// alive and either near the killer or see them before the trade window ends.
+pub(crate) fn could_trade(data: &MatchData, who: SteamId, killer: SteamId, tick: u32) -> bool {
+    let window = (TRADE_SECS * data.tick_rate).round() as u32;
+    let near = data
+        .state_at(tick, who)
+        .zip(data.state_at(tick, killer))
+        .is_some_and(|(w, k)| distance(w, k) <= TRADE_RANGE);
+    near || (tick..=tick + window).step_by(2).any(|t| {
+        match (data.state_at(t, who), data.state_at(t, killer)) {
+            (Some(w), Some(k)) => k.seen_by(w),
+            _ => false,
+        }
+    })
+}
+
+/// Did a teammate of the victim kill the killer within the trade window?
+pub(crate) fn death_traded(data: &MatchData, k: &Kill) -> bool {
+    let window = (TRADE_SECS * data.tick_rate).round() as u32;
+    let Some(team) = team_near(data, k.victim, k.tick) else {
+        return false;
+    };
+    data.kills.iter().any(|t| {
+        t.victim == k.attacker
+            && t.tick >= k.tick
+            && t.tick - k.tick <= window
+            && t.attacker != k.victim
+            && team_near(data, t.attacker, t.tick) == Some(team)
+    })
+}
+
+/// Was a teammate of the victim in position to trade this death?
+pub(crate) fn death_covered(data: &MatchData, k: &Kill) -> bool {
+    let Some(team) = team_near(data, k.victim, k.tick) else {
+        return false;
+    };
+    data.frame_at(k.tick).is_some_and(|f| {
+        f.players.iter().any(|p| {
+            p.id != k.victim && p.team == team && could_trade(data, p.id, k.attacker, k.tick)
+        })
+    })
+}
+
 /// Pitch/yaw (degrees, Source convention: positive pitch looks down) from `from` to `to`.
 fn angles_to(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
     let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
@@ -259,7 +310,7 @@ fn angle_between(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 /// Crosshair error from `a` to `b`'s head: (total, vertical, horizontal) in degrees.
-fn aim_error(a: &PlayerState, b: &PlayerState) -> (f32, f32, f32) {
+pub(crate) fn aim_error(a: &PlayerState, b: &PlayerState) -> (f32, f32, f32) {
     let (tp, ty) = angles_to(a.eye(), b.eye());
     let total = angle_between((a.pitch, a.yaw), (tp, ty));
     (total, wrap(a.pitch - tp).abs(), wrap(a.yaw - ty).abs())
@@ -275,7 +326,7 @@ fn is_sniper(weapon: &str) -> bool {
 }
 
 /// Speed above which a shot counts as "moving" (roughly where weapons lose accuracy).
-fn moving_threshold(weapon: &str) -> f32 {
+pub(crate) fn moving_threshold(weapon: &str) -> f32 {
     if is_sniper(weapon) {
         50.0
     } else {
@@ -468,49 +519,20 @@ pub fn analyze_player(data: &MatchData, me: SteamId, info: &ShotInfo) -> Advance
 
     // --- Trades and where you die ---
     let window = ticks(TRADE_SECS);
-    let team_of = |id: SteamId, tick: u32| -> Option<Team> {
-        (0..=64u32).find_map(|back| {
-            let t = tick.checked_sub(back)?;
-            data.state_at(t, id).map(|s| s.team)
-        })
-    };
+    let team_of = |id: SteamId, tick: u32| team_near(data, id, tick);
     let my_team = |tick: u32| team_of(me, tick);
     let key = |place: &str| {
         let place = if place.is_empty() { "Unknown" } else { place };
         format!("{}|{}", data.map, place)
     };
-    // Could `who` realistically trade a kill by `killer` at `tick`? They must be
-    // alive and either near the killer or see them before the window ends.
-    let could_trade = |who: SteamId, killer: SteamId, tick: u32| -> bool {
-        let near = data
-            .state_at(tick, who)
-            .zip(data.state_at(tick, killer))
-            .is_some_and(|(w, k)| distance(w, k) <= TRADE_RANGE);
-        near || (tick..=tick + window).step_by(2).any(|t| {
-            match (data.state_at(t, who), data.state_at(t, killer)) {
-                (Some(w), Some(k)) => k.seen_by(w),
-                _ => false,
-            }
-        })
-    };
+    let could_trade = |who: SteamId, killer: SteamId, tick: u32| could_trade(data, who, killer, tick);
     for k in &data.kills {
         if k.victim == me {
-            let Some(team) = my_team(k.tick) else {
+            if my_team(k.tick).is_none() {
                 continue;
-            };
-            let traded = data.kills.iter().any(|t| {
-                t.victim == k.attacker
-                    && t.tick >= k.tick
-                    && t.tick - k.tick <= window
-                    && t.attacker != me
-                    && team_of(t.attacker, t.tick) == Some(team)
-            });
-            let covered = traded
-                || data.frame_at(k.tick).is_some_and(|f| {
-                    f.players.iter().any(|p| {
-                        p.id != me && p.team == team && could_trade(p.id, k.attacker, k.tick)
-                    })
-                });
+            }
+            let traded = death_traded(data, k);
+            let covered = traded || death_covered(data, k);
             out.deaths_covered.add(covered);
             if covered {
                 out.deaths_traded.add(traded);

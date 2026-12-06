@@ -87,6 +87,15 @@ pub struct Kill {
     /// Map callouts (e.g. "BombsiteA") where the victim and killer were.
     pub victim_place: String,
     pub attacker_place: String,
+    /// Player who got the assist, 0 if none.
+    #[serde(default)]
+    pub assister: SteamId,
+    /// The assist was for flashing the victim.
+    #[serde(default)]
+    pub flash_assist: bool,
+    /// Grenades the victim was still carrying.
+    #[serde(default)]
+    pub victim_nades: u8,
 }
 
 /// A player being flashed.
@@ -95,6 +104,19 @@ pub struct Blind {
     pub tick: u32,
     pub victim: SteamId,
     pub seconds: f32,
+    /// Who threw the flash, 0 if unknown.
+    #[serde(default)]
+    pub attacker: SteamId,
+}
+
+/// Damage from anything that isn't a gun (grenades, fire, knife, Zeus).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OtherHit {
+    pub tick: u32,
+    pub attacker: SteamId,
+    pub victim: SteamId,
+    pub weapon: String,
+    pub damage: i32,
 }
 
 /// One round, from the end of freeze time until the round is over.
@@ -127,6 +149,9 @@ pub struct PlayerState {
     /// Health, 0 to 100.
     #[serde(default)]
     pub health: u8,
+    /// Value of everything the player carries, in $.
+    #[serde(default)]
+    pub equip: u16,
 }
 
 impl PlayerState {
@@ -232,6 +257,8 @@ pub struct MatchData {
     pub blinds: Vec<Blind>,
     pub rounds: Vec<Round>,
     #[serde(default)]
+    pub other_hits: Vec<OtherHit>,
+    #[serde(default)]
     pub nades: Vec<Nade>,
     #[serde(default)]
     pub bomb: Vec<BombEvent>,
@@ -275,6 +302,7 @@ impl MatchData {
                 .filter(|r| keep(r.start_tick))
                 .cloned()
                 .collect(),
+            other_hits: self.other_hits.iter().filter(|x| keep(x.tick)).cloned().collect(),
             nades: self.nades.iter().filter(|x| keep(x.tick)).cloned().collect(),
             bomb: self.bomb.iter().filter(|x| keep(x.tick)).cloned().collect(),
             frames: self.frames.clone(),

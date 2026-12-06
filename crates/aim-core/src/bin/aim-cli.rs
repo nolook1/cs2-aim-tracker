@@ -39,6 +39,10 @@ fn main() -> anyhow::Result<()> {
         data.blinds.len()
     );
     eprintln!("{} nades, bomb {:?}", data.nades.len(), data.bomb.iter().take(3).collect::<Vec<_>>());
+    for kind in [model::NadeKind::Smoke, model::NadeKind::Fire, model::NadeKind::Flash, model::NadeKind::He] {
+        let v: Vec<_> = data.nades.iter().filter(|n| n.kind == kind).collect();
+        eprintln!("  {:?}: {} ({} with thrower)", kind, v.len(), v.iter().filter(|n| n.thrower != 0).count());
+    }
     for n in data.nades.iter().take(4) {
         eprintln!("  nade {:?}", n);
     }
@@ -114,6 +118,18 @@ fn main() -> anyhow::Result<()> {
             pct(&a.deaths_covered),
             pct(&a.deaths_traded),
             pct(&a.trades_made)
+        );
+        let im = &p.impact;
+        let u = &p.utility;
+        println!(
+            "  ADR {:.0} | KAST {} | K/D/A {}/{}/{} | multi {:?} | buys {:?}",
+            im.adr().unwrap_or(0.0), pct(&im.kast()), im.kills, im.deaths, im.assists, im.multi_kills,
+            im.buys.iter().map(|b| (b.rounds, b.won, b.kills, b.deaths, b.damage)).collect::<Vec<_>>()
+        );
+        println!(
+            "  flashes {} enemies {} ({:.1}s) team {} assists {} | smokes {} he {} ({} dmg) fire {} ({} dmg) | died with nades {} lost {}",
+            u.flashes_thrown, u.enemies_flashed, u.enemy_blind_secs, u.teammates_flashed, u.flash_assists,
+            u.smokes_thrown, u.he_thrown, u.he_damage, u.fires_thrown, u.fire_damage, pct(&u.died_with_nades), u.nades_lost
         );
         let mut places: Vec<_> = a.deaths_by_place.iter().collect();
         places.sort_by_key(|(_, r)| std::cmp::Reverse(r.total));

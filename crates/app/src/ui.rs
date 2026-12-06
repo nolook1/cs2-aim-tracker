@@ -422,7 +422,7 @@ impl AimApp {
             self.render_heatmap(cx).into_any_element()
         } else {
             match self.my_stats() {
-                Some(stats) => self.render_stats(&stats).into_any_element(),
+                Some(stats) => self.render_stats(&stats, cx).into_any_element(),
                 None => self.render_pick_player(cx).into_any_element(),
             }
         };
@@ -589,7 +589,7 @@ impl AimApp {
         section("Viewing player").child(self.player_chips(cx))
     }
 
-    fn render_stats(&self, stats: &PlayerAimStats) -> impl IntoElement {
+    fn render_stats(&self, stats: &PlayerAimStats, cx: &mut Context<Self>) -> impl IntoElement {
         let o = &stats.overall;
         div()
             .flex()
@@ -624,8 +624,12 @@ impl AimApp {
             )
             .child(render_mechanics_cards(&stats.advanced))
             .child(render_insights(stats))
+            .child(crate::extras::render_impact(&stats.impact))
+            .when_some(self.render_death_review(cx), |d, r| d.child(r))
+            .when_some(self.render_friends(), |d, f| d.child(f))
             .when_some(self.render_trends(), |d, t| d.child(t))
             .child(render_trading(&stats.advanced))
+            .child(crate::extras::render_utility(&stats.utility))
             .child(render_movement(&stats.advanced))
             .child(render_duels(stats))
             .child(render_range_pressure(stats))

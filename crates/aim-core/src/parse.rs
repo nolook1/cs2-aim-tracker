@@ -89,6 +89,7 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
         kills: c.kills,
         blinds: c.blinds,
         rounds: c.rounds,
+        other_hits: c.other_hits,
         nades: c.nades,
         bomb: c.bomb,
         frames: std::sync::Arc::new(c.frames),
@@ -107,10 +108,14 @@ struct Collector {
     kills: Vec<Kill>,
     blinds: Vec<Blind>,
     rounds: Vec<Round>,
+    other_hits: Vec<OtherHit>,
     nades: Vec<Nade>,
     /// Smokes and fires still burning, by grenade entity id -> index in `nades`.
     open_nades: HashMap<i32, usize>,
     bomb: Vec<BombEvent>,
+    /// Molotovs thrown and not yet burning: (thrower, tick). Fires don't say
+    /// who started them, so they're matched to throws in order.
+    molotov_throws: Vec<(SteamId, u32)>,
     frames: Vec<Frame>,
     /// Tick the current round went live (freeze time ended), if one is running.
     live_since: Option<u32>,
@@ -180,6 +185,9 @@ impl Collector {
                     return Ok(());
                 };
                 let weapon = normalize_weapon(&get_string(ge, "weapon").unwrap_or_default());
+                if matches!(weapon.as_str(), "molotov" | "incgrenade") {
+                    self.molotov_throws.push((shooter, tick));
+                }
                 if is_gun(&weapon) {
                     self.shots.push(Shot {
                         tick,
@@ -200,6 +208,13 @@ impl Collector {
                 }
                 let weapon = normalize_weapon(&get_string(ge, "weapon").unwrap_or_default());
                 if !is_gun(&weapon) {
+                    self.other_hits.push(OtherHit {
+                        tick,
+                        attacker,
+                        victim,
+                        weapon,
+                        damage: get_i32(ge, "dmg_health").unwrap_or(0),
+                    });
                     return Ok(());
                 }
                 self.hits.push(Hit {
@@ -221,6 +236,7 @@ impl Collector {
                 if attacker == victim {
                     return Ok(());
                 }
+                let assister = self.player_from_event(ctx, ge, "assister").unwrap_or(0);
                 self.kills.push(Kill {
                     tick,
                     attacker,
@@ -234,6 +250,9 @@ impl Collector {
                     attacker_in_air: get_bool(ge, "attackerinair").unwrap_or(false),
                     victim_place: place_of(ctx, ge, "userid"),
                     attacker_place: place_of(ctx, ge, "attacker"),
+                    assister,
+                    flash_assist: get_bool(ge, "assistedflash").unwrap_or(false),
+                    victim_nades: nades_carried(ctx, ge, "userid"),
                 });
             }
             "player_blind" => {
@@ -245,10 +264,12 @@ impl Collector {
                     .ok()
                     .and_then(|v| v.try_into().ok())
                     .unwrap_or(0.0);
+                let attacker = self.player_from_event(ctx, ge, "attacker").unwrap_or(0);
                 self.blinds.push(Blind {
                     tick,
                     victim,
                     seconds,
+                    attacker,
                 });
             }
             "smokegrenade_detonate" | "inferno_startburn" | "flashbang_detonate"
@@ -264,7 +285,14 @@ impl Collector {
                 else {
                     return Ok(());
                 };
-                let thrower = self.player_from_event(ctx, ge, "userid").unwrap_or(0);
+                let mut thrower = self.player_from_event(ctx, ge, "userid").unwrap_or(0);
+                if thrower == 0 && kind == NadeKind::Fire {
+                    // Molotovs fly for up to ~2 s (they burst in the air after that).
+                    self.molotov_throws.retain(|&(_, t)| tick.saturating_sub(t) <= 64 * 4);
+                    if !self.molotov_throws.is_empty() {
+                        thrower = self.molotov_throws.remove(0).0;
+                    }
+                }
                 if matches!(kind, NadeKind::Smoke | NadeKind::Fire) {
                     if let Some(id) = get_i32(ge, "entityid") {
                         self.open_nades.insert(id, self.nades.len());
@@ -430,6 +458,38 @@ fn place_of(ctx: &Context, ge: &GameEvent, key: &str) -> String {
     .unwrap_or_default()
 }
 
+/// How many grenades the player in an event's slot is carrying.
+fn nades_carried(ctx: &Context, ge: &GameEvent, key: &str) -> u8 {
+    (|| {
+        let slot = get_i32(ge, key)?;
+        let controller = ctx.entities().get_by_index(slot as usize + 1).ok()?;
+        let handle: usize = prop(controller, "m_hPlayerPawn")?;
+        let pawn = ctx.entities().get_by_handle(handle).ok()?;
+        let mut n = 0u8;
+        for i in 0..16 {
+            let Some(wh) = prop::<usize>(pawn, &format!("m_pWeaponServices.m_hMyWeapons.{i:04}"))
+            else {
+                break;
+            };
+            if let Ok(w) = ctx.entities().get_by_handle(wh) {
+                if matches!(
+                    w.class().name(),
+                    "CFlashbang"
+                        | "CSmokeGrenade"
+                        | "CHEGrenade"
+                        | "CMolotovGrenade"
+                        | "CIncendiaryGrenade"
+                        | "CDecoyGrenade"
+                ) {
+                    n += 1;
+                }
+            }
+        }
+        Some(n)
+    })()
+    .unwrap_or(0)
+}
+
 /// Source 2 stores positions as a 512-unit grid cell plus an offset inside it.
 fn coord(cell: u32, offset: f32) -> f32 {
     cell as f32 * 512.0 - 16384.0 + offset
@@ -467,6 +527,7 @@ fn pawn_state(pawn: &Entity, id: SteamId, slot: u8) -> Option<PlayerState> {
             (hi as u64) << 32 | lo as u64
         },
         health: prop::<i32>(pawn, "m_iHealth").unwrap_or(100).clamp(0, 100) as u8,
+        equip: prop::<u32>(pawn, "m_unCurrentEquipmentValue").unwrap_or(0).min(u16::MAX as u32) as u16,
     })
 }
 

@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Bump when the analysis changes so old cached results are recomputed.
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -75,6 +75,9 @@ pub struct DemoSummary {
     /// Positions per player for heatmaps.
     #[serde(default)]
     pub heat: std::collections::HashMap<SteamId, aim_core::heat::PlayerHeat>,
+    /// Every death per player, for the death review.
+    #[serde(default)]
+    pub deaths: std::collections::HashMap<SteamId, Vec<aim_core::review::DeathInfo>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +225,7 @@ pub fn load_or_analyze(demo: &Path) -> Result<DemoSummary> {
         teams: data.players.iter().map(|p| (p.steam_id, p.team)).collect(),
         players: aim_core::analyze_match(&data),
         heat: aim_core::heat::collect_heat(&data),
+        deaths: aim_core::review::collect_deaths(&data),
     };
     if let Some(dir) = cache.parent() {
         let _ = std::fs::create_dir_all(dir);

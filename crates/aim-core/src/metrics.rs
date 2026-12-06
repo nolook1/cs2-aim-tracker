@@ -93,6 +93,12 @@ pub struct PlayerAimStats {
     /// Placement, reaction, movement, duels and more.
     #[serde(default)]
     pub advanced: AdvancedCounts,
+    /// ADR, KAST, multi-kills and buy types.
+    #[serde(default)]
+    pub impact: crate::impact::ImpactCounts,
+    /// Grenade usage.
+    #[serde(default)]
+    pub utility: crate::impact::UtilityCounts,
     /// The same stats for rounds played as T / as CT.
     #[serde(default)]
     pub t_side: Option<Box<PlayerAimStats>>,
@@ -108,6 +114,8 @@ impl PlayerAimStats {
             self.weapons.entry(w.clone()).or_default().merge(c);
         }
         self.advanced.merge(&o.advanced);
+        self.impact.merge(&o.impact);
+        self.utility.merge(&o.utility);
         for (mine, theirs) in [
             (&mut self.t_side, &o.t_side),
             (&mut self.ct_side, &o.ct_side),
@@ -251,6 +259,7 @@ fn analyze_player_stats(data: &MatchData, player: &PlayerInfo) -> PlayerAimStats
             burst_start: &burst_start,
         },
     );
+    (stats.impact, stats.utility) = crate::impact::analyze(data, player.steam_id);
 
     for (h, weapon) in hits.iter().zip(hit_weapon) {
         let w = stats.weapons.entry(weapon).or_default();

@@ -5,6 +5,7 @@
 //! how you aim, with plain-language strengths and weaknesses.
 
 mod faceit;
+mod extras;
 mod faceit_ui;
 mod heatmap;
 mod radar;
@@ -186,6 +187,8 @@ pub struct AimApp {
     /// Level shown on two-level maps (0 = upper).
     heat_level: usize,
     heat: Option<heatmap::HeatCache>,
+    /// Moment to jump to once the replay has loaded.
+    pending_seek: Option<u32>,
 }
 
 impl AimApp {
@@ -209,6 +212,7 @@ impl AimApp {
             heat_layer: heatmap::HeatLayer::default(),
             heat_level: 0,
             heat: None,
+            pending_seek: None,
         };
         if !app.settings.faceit.nickname.is_empty() {
             app.refresh_faceit(cx);
@@ -473,7 +477,10 @@ impl AimApp {
                     return;
                 };
                 match result {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        if let Some(t) = this.pending_seek.take() {
+                            data.play_from(t);
+                        }
                         r.load = replay::ReplayLoad::Ready(Box::new(data));
                         r.ticker = Some(replay::start_ticker(cx));
                     }
@@ -484,6 +491,22 @@ impl AimApp {
             .ok();
         })
         .detach();
+    }
+
+    /// Opens the replay of the selected match at a moment (a few seconds before it).
+    pub fn watch_moment(&mut self, tick: u32, cx: &mut Context<Self>) {
+        self.pending_seek = Some(tick);
+        self.set_view(View::Replay, cx);
+        if let Some(replay::Replay {
+            load: replay::ReplayLoad::Ready(r),
+            ..
+        }) = &mut self.replay
+        {
+            if let Some(t) = self.pending_seek.take() {
+                r.play_from(t);
+            }
+        }
+        cx.notify();
     }
 
     /// Runs `f` on the loaded replay and redraws.

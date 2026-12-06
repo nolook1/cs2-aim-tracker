@@ -114,6 +114,7 @@ pub fn insights(stats: &PlayerAimStats) -> Vec<Insight> {
     weapon_comparison(stats, &mut out);
     advanced_insights(stats, &mut out);
     side_insights(stats, &mut out);
+    impact_insights(stats, &mut out);
 
     if o.accuracy.total < 50 {
         out.push(Insight {
@@ -198,6 +199,56 @@ fn push(out: &mut Vec<Insight>, kind: InsightKind, title: String, detail: &str) 
         title,
         detail: detail.into(),
     });
+}
+
+/// Insights on round impact and utility.
+fn impact_insights(stats: &PlayerAimStats, out: &mut Vec<Insight>) {
+    use InsightKind::*;
+    let im = &stats.impact;
+    if im.rounds >= 15 {
+        if let Some(adr) = im.adr() {
+            if adr < 65.0 {
+                push(out, Weakness, format!("Low impact: {adr:.0} damage per round (typical 70–85)"),
+                    "You aren't doing much damage each round. Look for more fights you can win, and use HEs and mollies on held spots.");
+            } else if adr >= 90.0 {
+                push(out, Strength, format!("High impact: {adr:.0} damage per round"),
+                    "You're doing a lot of damage every round.");
+            }
+        }
+        if let Some(k) = im.kast().pct() {
+            if k < 65.0 {
+                push(out, Weakness, format!("KAST {k:.0}%: many rounds with no kill, assist, survival or trade (typical 70–75%)"),
+                    "Too many rounds where you die without contributing. Play for trades and assists, and don't take early fights alone.");
+            } else if k >= 78.0 {
+                push(out, Strength, format!("Consistent: KAST {k:.0}%"),
+                    "You contribute in most rounds, with a kill, assist, survival or a traded death.");
+            }
+        }
+    }
+    let u = &stats.utility;
+    if u.died_with_nades.total >= 8 {
+        let p = u.died_with_nades.pct().unwrap_or(0.0);
+        if p >= 50.0 {
+            push(out, Weakness, format!("Unused utility: you died holding grenades {p:.0}% of the time ({} grenades lost)", u.nades_lost),
+                "Throw your grenades before taking fights, or pass the job to a teammate when you lurk.");
+        }
+    }
+    let flashed = u.enemies_flashed + u.teammates_flashed;
+    if flashed >= 6 && u.teammates_flashed * 100 >= flashed * 30 {
+        push(out, Weakness, format!("Team flashes: {} of the {flashed} players your flashes blinded were teammates", u.teammates_flashed),
+            "Call your flashes, and pop them so they go off behind your teammates' backs or over the corner.");
+    }
+    if u.flashes_thrown >= 8 {
+        if let Some(per) = u.enemies_per_flash() {
+            if per >= 0.9 {
+                push(out, Strength, format!("Good flashes: {per:.1} enemies blinded per flash"),
+                    "Your flashes catch enemies most of the time.");
+            } else if per < 0.4 {
+                push(out, Weakness, format!("Flashes miss: only {per:.1} enemies blinded per flash"),
+                    "Many of your flashes blind nobody. Learn a few pop-flashes for the spots you play.");
+            }
+        }
+    }
 }
 
 /// Insights from the per-tick analyses (placement, reaction, movement, duels…).
