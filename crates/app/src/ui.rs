@@ -1,5 +1,6 @@
 //! Rendering for the main window.
 
+use aim_core::advanced::{AdvancedCounts, RANGE_LABELS};
 use aim_core::insights::pretty_weapon;
 use aim_core::metrics::SPRAY_BUCKETS;
 use aim_core::{insights, AimCounts, InsightKind, PlayerAimStats, Ratio};
@@ -505,10 +506,346 @@ impl AimApp {
                     ))
                     .child(stat_card("Accuracy", &o.accuracy, "of all bullets hit")),
             )
+            .child(render_mechanics_cards(&stats.advanced))
             .child(render_insights(stats))
+            .when_some(self.render_trends(), |d, t| d.child(t))
+            .child(render_movement(&stats.advanced))
+            .child(render_duels(stats))
+            .child(render_range_pressure(stats))
             .child(render_spray(o))
             .child(render_weapons(stats))
     }
+
+    /// Per-match history of the key numbers, oldest to newest ("All matches" only).
+    fn render_trends(&self) -> Option<AnyElement> {
+        if self.scope != Scope::All {
+            return None;
+        }
+        let me = self.settings.me?;
+        let mut series: Vec<(String, PlayerAimStats)> = self
+            .summaries_in_scope()
+            .into_iter()
+            .filter_map(|s| {
+                let p = s.players.iter().find(|p| p.steam_id == me)?;
+                Some((pretty_map(&s.map), p.clone()))
+            })
+            .collect();
+        if series.len() < 2 {
+            return None;
+        }
+        series.reverse(); // oldest first
+
+        type Getter = fn(&PlayerAimStats) -> Option<f32>;
+        let rows: [(&str, Getter, &str, bool); 6] = [
+            (
+                "Headshot kills",
+                |p| p.overall.headshot_kills.pct(),
+                "%",
+                true,
+            ),
+            ("First bullet", |p| p.overall.first_bullet.pct(), "%", true),
+            ("Accuracy", |p| p.overall.accuracy.pct(), "%", true),
+            (
+                "Crosshair placement",
+                |p| p.advanced.placement_deg(),
+                "°",
+                false,
+            ),
+            (
+                "Time to damage",
+                |p| p.advanced.time_to_damage_ms(),
+                " ms",
+                false,
+            ),
+            (
+                "Shots while moving",
+                |p| p.advanced.moving_first_bullets.pct(),
+                "%",
+                false,
+            ),
+        ];
+
+        let body =
+            rows.iter().map(|(label, get, unit, higher_better)| {
+                let values: Vec<Option<f32>> = series.iter().map(|(_, p)| get(p)).collect();
+                let max = values
+                    .iter()
+                    .flatten()
+                    .fold(0.0f32, |a, &b| a.max(b))
+                    .max(1.0);
+                let first = values.iter().flatten().next().copied();
+                let last = values.iter().flatten().last().copied();
+                let trend = match (first, last) {
+                    (Some(f), Some(l)) if (l - f).abs() > 0.05 * max => {
+                        let better = (l > f) == *higher_better;
+                        let arrow = if l > f { "↑" } else { "↓" };
+                        Some((arrow, if better { color::GOOD } else { color::BAD }))
+                    }
+                    _ => None,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .child(div().w(px(170.)).flex_none().child(label.to_string()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_1()
+                            .h(px(36.))
+                            .flex_1()
+                            .children(values.iter().zip(&series).map(|(v, _)| {
+                                let h = v.map_or(2.0, |v| (v / max * 34.0).max(2.0));
+                                div().flex_1().max_w(px(28.)).h(px(h)).rounded_sm().bg(
+                                    if v.is_some() {
+                                        c(color::NOTE)
+                                    } else {
+                                        c(color::BORDER)
+                                    },
+                                )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .gap_1()
+                            .child(last.map_or("–".into(), |l| format!("{l:.0}{unit}")))
+                            .when_some(trend, |d, (arrow, col)| {
+                                d.child(div().text_color(c(col)).child(arrow))
+                            }),
+                    )
+            });
+        Some(
+            section("Trends")
+                .child(
+                    panel()
+                        .flex()
+                        .flex_col()
+                        .children(body)
+                        .child(
+                            div()
+                                .pt_2()
+                                .text_xs()
+                                .text_color(c(color::MUTED))
+                                .child(format!(
+                                    "One bar per match, oldest on the left: {}. Arrow compares your latest match to the first one shown.",
+                                    series.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join(", ")
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn value_card(label: &str, value: Option<String>, hint: String) -> impl IntoElement {
+    panel()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w(px(160.))
+        .flex_1()
+        .child(div().text_color(c(color::MUTED)).child(label.to_string()))
+        .child(
+            div()
+                .text_3xl()
+                .font_weight(FontWeight::BOLD)
+                .child(value.unwrap_or_else(|| "–".into())),
+        )
+        .child(div().text_xs().text_color(c(color::MUTED)).child(hint))
+}
+
+fn render_mechanics_cards(a: &AdvancedCounts) -> impl IntoElement {
+    let split = a.placement_split().map_or(String::new(), |(v, h)| {
+        format!(" · {v:.1}° vertical, {h:.1}° sideways")
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_3()
+        .child(value_card(
+            "Crosshair placement",
+            a.placement_deg().map(|d| format!("{d:.1}°")),
+            format!("off the head when enemies appear{split}"),
+        ))
+        .child(value_card(
+            "Time to damage",
+            a.time_to_damage_ms().map(|m| format!("{m:.0} ms")),
+            format!(
+                "from enemy in view to first hit · {} fights",
+                a.time_to_damage.count()
+            ),
+        ))
+        .child(value_card(
+            "Shots while moving",
+            a.moving_first_bullets.pct().map(|p| format!("{p:.0}%")),
+            format!(
+                "of first bullets · {}/{}",
+                a.moving_first_bullets.hits, a.moving_first_bullets.total
+            ),
+        ))
+        .child(value_card(
+            "Bullets per kill",
+            a.bullets_per_kill().map(|b| format!("{b:.1}")),
+            format!(
+                "time to kill {}",
+                a.time_to_kill_ms()
+                    .map_or("–".into(), |m| format!("{m:.0} ms"))
+            ),
+        ))
+}
+
+/// A labelled horizontal bar for a hit rate, with the count beside it.
+fn ratio_bar(label: &str, r: &Ratio, col: u32) -> impl IntoElement {
+    let p = r.pct().unwrap_or(0.0);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py_1()
+        .child(div().w(px(190.)).flex_none().child(label.to_string()))
+        .child(
+            div()
+                .flex_1()
+                .h(px(10.))
+                .rounded_sm()
+                .bg(c(color::BORDER))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_sm()
+                        .bg(c(col))
+                        .w(gpui::relative((p / 100.0).clamp(0.0, 1.0))),
+                ),
+        )
+        .child(
+            div()
+                .w(px(120.))
+                .flex_none()
+                .flex()
+                .justify_end()
+                .child(format!("{} ({}/{})", pct_text(r), r.hits, r.total)),
+        )
+}
+
+fn note(text: &str) -> impl IntoElement {
+    div()
+        .pt_2()
+        .text_xs()
+        .text_color(c(color::MUTED))
+        .child(text.to_string())
+}
+
+fn render_movement(a: &AdvancedCounts) -> impl IntoElement {
+    section("Movement and flicks").child(
+        panel()
+            .flex()
+            .flex_col()
+            .child(ratio_bar("Standing still", &a.still_accuracy, color::GOOD))
+            .child(ratio_bar("Moving", &a.moving_accuracy, color::BAD))
+            .child(div().h(px(8.)))
+            .child(ratio_bar("Pre-aimed (<2° move)", &a.preaim_accuracy, color::NOTE))
+            .child(ratio_bar("Small adjust (2–8°)", &a.adjust_accuracy, color::NOTE))
+            .child(ratio_bar("Flick (>8°)", &a.flick_accuracy, color::NOTE))
+            .child(note(
+                "First-bullet hit rate. Movement is your speed when you fired; flicks are how far your crosshair moved in the 150 ms before the shot.",
+            )),
+    )
+}
+
+fn render_duels(stats: &PlayerAimStats) -> impl IntoElement {
+    let a = &stats.advanced;
+    let kills = stats.overall.headshot_kills.total;
+    let specials = [
+        ("Wallbangs", a.wallbang_kills),
+        ("Through smoke", a.smoke_kills),
+        ("No-scopes", a.noscope_kills),
+        ("While flashed", a.blind_kills),
+        ("In the air", a.air_kills),
+    ];
+    section("Duels").child(
+        panel()
+            .flex()
+            .flex_col()
+            .child(ratio_bar(
+                "Opening duels won",
+                &a.opening_duels,
+                color::ACCENT,
+            ))
+            .child(ratio_bar(
+                "1v1 clutches won",
+                &a.clutches_1v1,
+                color::ACCENT,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_3()
+                    .child(
+                        div()
+                            .text_color(c(color::MUTED))
+                            .child(format!("Special kills (of {kills}):")),
+                    )
+                    .children(specials.iter().map(|(label, n)| {
+                        div()
+                            .px_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(c(color::BORDER))
+                            .child(format!("{label} {n}"))
+                    })),
+            ),
+    )
+}
+
+fn render_range_pressure(stats: &PlayerAimStats) -> impl IntoElement {
+    let a = &stats.advanced;
+    let o = &stats.overall;
+    div()
+        .flex()
+        .flex_col()
+        .gap_6()
+        .child(
+            section("Accuracy by range").child(
+                panel()
+                    .flex()
+                    .flex_col()
+                    .children(
+                        a.range_accuracy
+                            .iter()
+                            .zip(RANGE_LABELS)
+                            .map(|(r, l)| ratio_bar(l, r, color::ACCENT)),
+                    )
+                    .child(note(
+                        "Distance to the enemy nearest your crosshair when you fired.",
+                    )),
+            ),
+        )
+        .child(
+            section("Under pressure").child(
+                panel()
+                    .flex()
+                    .flex_col()
+                    .child(ratio_bar("Normal (all shots)", &o.accuracy, color::GOOD))
+                    .child(ratio_bar(
+                        "After taking damage",
+                        &a.hurt_accuracy,
+                        color::BAD,
+                    ))
+                    .child(ratio_bar("While flashed", &a.flashed_accuracy, color::BAD))
+                    .child(ratio_bar("In the air", &a.airborne_accuracy, color::BAD))
+                    .child(note(
+                        "\"After taking damage\" means within 1.5 s of being hit.",
+                    )),
+            ),
+        )
 }
 
 fn empty_state() -> impl IntoElement {

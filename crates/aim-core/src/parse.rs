@@ -67,6 +67,9 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
         shots: c.shots,
         hits: c.hits,
         kills: c.kills,
+        blinds: c.blinds,
+        rounds: c.rounds,
+        frames: c.frames,
     })
 }
 
@@ -80,6 +83,13 @@ struct Collector {
     shots: Vec<Shot>,
     hits: Vec<Hit>,
     kills: Vec<Kill>,
+    blinds: Vec<Blind>,
+    rounds: Vec<Round>,
+    frames: Vec<Frame>,
+    /// Tick the current round went live (freeze time ended), if one is running.
+    live_since: Option<u32>,
+    /// Score when the current round started, to tell who won it.
+    score_at_start: Option<Score>,
 }
 
 #[observer]
@@ -94,56 +104,41 @@ impl Collector {
         Ok(())
     }
 
-    /// Records each player's team and the team scores. Run on every round end
-    /// and once more when the demo ends, so we keep the last values even if
-    /// entities are already gone at the very end.
-    fn snapshot_teams(&mut self, ctx: &Context) {
-        let mut score = Score::default();
-        let mut found = false;
-        for e in ctx.entities().iter() {
-            match e.class().name() {
-                "CCSTeam" => {
-                    let num: i32 = prop(e, "m_iTeamNum").unwrap_or(0);
-                    let pts: i32 = prop(e, "m_iScore").unwrap_or(0);
-                    match Team::from_num(num) {
-                        Team::T => (score.t, found) = (pts, true),
-                        Team::Ct => (score.ct, found) = (pts, true),
-                        Team::Unknown => {}
-                    }
-                }
-                "CCSPlayerController" => {
-                    let id: u64 = prop(e, "m_steamID").unwrap_or(0);
-                    let team = Team::from_num(prop(e, "m_iTeamNum").unwrap_or(0));
-                    if id != 0 && team != Team::Unknown {
-                        self.teams.insert(id, team);
-                    }
-                }
-                _ => {}
-            }
+    #[on_tick_end]
+    fn on_tick_end(&mut self, ctx: &Context) -> ObserverResult {
+        if self.live_since.is_some() && !is_warmup(ctx) {
+            self.sample_players(ctx);
         }
-        if found {
-            self.score = Some(score);
-        }
+        Ok(())
     }
 
     #[on_stop]
     fn on_stop(&mut self, ctx: &Context) -> ObserverResult {
         self.snapshot_teams(ctx);
+        self.end_round(ctx);
         Ok(())
     }
 
     #[on_game_event]
     fn on_game_event(&mut self, ctx: &Context, ge: &GameEvent) -> ObserverResult {
         let name = ge.name();
-        if matches!(
-            name,
-            "round_end" | "round_officially_ended" | "cs_win_panel_match"
-        ) {
-            self.snapshot_teams(ctx);
-            return Ok(());
-        }
-        if !matches!(name, "weapon_fire" | "player_hurt" | "player_death") {
-            return Ok(());
+        match name {
+            "round_freeze_end" => {
+                self.end_round(ctx);
+                self.snapshot_teams(ctx);
+                if !is_warmup(ctx) {
+                    self.live_since = Some(ctx.tick());
+                    self.score_at_start = self.score;
+                }
+                return Ok(());
+            }
+            "round_officially_ended" | "cs_win_panel_match" => {
+                self.snapshot_teams(ctx);
+                self.end_round(ctx);
+                return Ok(());
+            }
+            "weapon_fire" | "player_hurt" | "player_death" | "player_blind" => {}
+            _ => return Ok(()),
         }
         if is_warmup(ctx) {
             return Ok(());
@@ -203,6 +198,26 @@ impl Collector {
                     victim,
                     weapon: normalize_weapon(&get_string(ge, "weapon").unwrap_or_default()),
                     headshot: get_bool(ge, "headshot").unwrap_or(false),
+                    wallbang: get_i32(ge, "penetrated").unwrap_or(0) > 0,
+                    through_smoke: get_bool(ge, "thrusmoke").unwrap_or(false),
+                    noscope: get_bool(ge, "noscope").unwrap_or(false),
+                    attacker_blind: get_bool(ge, "attackerblind").unwrap_or(false),
+                    attacker_in_air: get_bool(ge, "attackerinair").unwrap_or(false),
+                });
+            }
+            "player_blind" => {
+                let Some(victim) = self.player_from_event(ctx, ge, "userid") else {
+                    return Ok(());
+                };
+                let seconds: f32 = ge
+                    .get_value("blind_duration")
+                    .ok()
+                    .and_then(|v| v.try_into().ok())
+                    .unwrap_or(0.0);
+                self.blinds.push(Blind {
+                    tick,
+                    victim,
+                    seconds,
                 });
             }
             _ => {}
@@ -220,28 +235,147 @@ impl Collector {
             return None;
         }
         let controller = ctx.entities().get_by_index(slot as usize + 1).ok()?;
-        let steam_id: u64 = controller.get_property("m_steamID").ok()?.try_into().ok()?;
+        let steam_id: u64 = prop(controller, "m_steamID")?;
         if steam_id == 0 {
             // Bots have no Steam ID; skip them rather than merge them all together.
             return None;
         }
         self.players.entry(steam_id).or_insert_with(|| {
-            controller
-                .get_property("m_iszPlayerName")
-                .ok()
-                .and_then(|v| v.try_into().ok())
-                .unwrap_or_else(|| format!("Player {steam_id}"))
+            prop(controller, "m_iszPlayerName").unwrap_or_else(|| format!("Player {steam_id}"))
         });
         Some(steam_id)
     }
+
+    /// Records position and view angles of every living player.
+    fn sample_players(&mut self, ctx: &Context) {
+        let mut players = Vec::with_capacity(10);
+        for c in ctx.entities().iter() {
+            if c.class().name() != "CCSPlayerController" {
+                continue;
+            }
+            if !prop::<bool>(c, "m_bPawnIsAlive").unwrap_or(false) {
+                continue;
+            }
+            let Some(id) = prop::<u64>(c, "m_steamID").filter(|&id| id != 0) else {
+                continue;
+            };
+            let Some(handle) = prop::<usize>(c, "m_hPlayerPawn") else {
+                continue;
+            };
+            let Ok(pawn) = ctx.entities().get_by_handle(handle) else {
+                continue;
+            };
+            let slot = c.index().saturating_sub(1).min(255) as u8;
+            if let Some(s) = pawn_state(pawn, id, slot) {
+                players.push(s);
+            }
+        }
+        if !players.is_empty() {
+            self.frames.push(Frame {
+                tick: ctx.tick(),
+                players,
+            });
+        }
+    }
+
+    /// Closes the running round, working out the winner from the score change.
+    fn end_round(&mut self, ctx: &Context) {
+        let Some(start) = self.live_since.take() else {
+            return;
+        };
+        let winner = match (self.score_at_start, self.score) {
+            (Some(a), Some(b)) if b.t > a.t => Team::T,
+            (Some(a), Some(b)) if b.ct > a.ct => Team::Ct,
+            _ => Team::Unknown,
+        };
+        self.rounds.push(Round {
+            start_tick: start,
+            end_tick: ctx.tick(),
+            winner,
+        });
+    }
+
+    /// Records each player's team and the team scores. Run at round changes
+    /// and once more when the demo ends.
+    fn snapshot_teams(&mut self, ctx: &Context) {
+        let mut score = Score::default();
+        let mut found = false;
+        for e in ctx.entities().iter() {
+            match e.class().name() {
+                "CCSTeam" => {
+                    let num: i32 = prop(e, "m_iTeamNum").unwrap_or(0);
+                    let pts: i32 = prop(e, "m_iScore").unwrap_or(0);
+                    match Team::from_num(num) {
+                        Team::T => (score.t, found) = (pts, true),
+                        Team::Ct => (score.ct, found) = (pts, true),
+                        Team::Unknown => {}
+                    }
+                }
+                "CCSPlayerController" => {
+                    let id: u64 = prop(e, "m_steamID").unwrap_or(0);
+                    let team = Team::from_num(prop(e, "m_iTeamNum").unwrap_or(0));
+                    if id != 0 && team != Team::Unknown {
+                        self.teams.insert(id, team);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found {
+            self.score = Some(score);
+        }
+    }
+}
+
+/// Source 2 stores positions as a 512-unit grid cell plus an offset inside it.
+fn coord(cell: u32, offset: f32) -> f32 {
+    cell as f32 * 512.0 - 16384.0 + offset
+}
+
+fn pawn_state(pawn: &Entity, id: SteamId, slot: u8) -> Option<PlayerState> {
+    const O: &str = "CBodyComponent.m_skeletonInstance.m_vecOrigin.";
+    let get_coord = |axis: &str| -> Option<f32> {
+        let cell: u32 = prop(pawn, &format!("{O}m_cell{axis}"))?;
+        let off: f32 = prop(pawn, &format!("{O}m_vec{axis}"))?;
+        Some(coord(cell, off))
+    };
+    let pos = [get_coord("X")?, get_coord("Y")?, get_coord("Z")?];
+    let angles = match pawn.get_property("m_angEyeAngles").ok()? {
+        FieldValue::Vector3D(v) => *v,
+        _ => return None,
+    };
+    // source2-demo 0.6 decodes these angles shifted by 180° on both axes
+    // (checked against where hits landed), so shift them back.
+    let pitch = wrap_degrees(angles[0] - 180.0);
+    let yaw = wrap_degrees(angles[1] - 180.0);
+    let flags: u32 = prop(pawn, "m_fFlags").unwrap_or(1);
+    Some(PlayerState {
+        id,
+        team: Team::from_num(prop(pawn, "m_iTeamNum").unwrap_or(0)),
+        pos,
+        pitch,
+        yaw,
+        on_ground: flags & 1 != 0,
+        duck: prop(pawn, "m_pMovementServices.m_flDuckAmount").unwrap_or(0.0),
+        slot,
+        spotted_by: {
+            let lo: u32 = prop(pawn, "m_entitySpottedState.m_bSpottedByMask.0000").unwrap_or(0);
+            let hi: u32 = prop(pawn, "m_entitySpottedState.m_bSpottedByMask.0001").unwrap_or(0);
+            (hi as u64) << 32 | lo as u64
+        },
+    })
+}
+
+/// Maps an angle into -180..180.
+pub fn wrap_degrees(a: f32) -> f32 {
+    (a + 180.0).rem_euclid(360.0) - 180.0
 }
 
 fn is_warmup(ctx: &Context) -> bool {
     ctx.entities()
         .get_by_class_name("CCSGameRulesProxy")
         .ok()
-        .and_then(|e| e.get_property("m_pGameRules.m_bWarmupPeriod").ok())
-        .and_then(|v| TryInto::<bool>::try_into(v).ok())
+        .and_then(|e| prop(e, "m_pGameRules.m_bWarmupPeriod"))
         .unwrap_or(false)
 }
 

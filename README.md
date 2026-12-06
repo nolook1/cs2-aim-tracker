@@ -12,12 +12,22 @@ with plain-language strengths and weaknesses. Everything runs locally.
 | Headshot kills | Share of your gun kills that were headshots |
 | Head hits | Share of the bullets that hit someone that landed on the head |
 | First bullet | Share of bursts whose first bullet hit (a new burst starts after a 0.3 s pause) |
-| Spray (4+) | Hit rate of bullet 4 and later in rifle/SMG sprays |
+| Spray (4+) | Hit rate of bullet 4 and later in rifle/SMG sprays, plus a chart for bullets 1 to 10+ |
 | Accuracy | Share of all bullets that damaged an enemy |
+| Crosshair placement | Degrees between your crosshair and the enemy's head when they came into view, split into vertical and sideways |
+| Time to damage | Time from an enemy coming into view to your first hit on them |
+| Shots while moving | Share of first bullets fired while moving too fast to be accurate, and accuracy standing vs moving |
+| Flick vs pre-aim | First-bullet accuracy by how far your crosshair moved in the 150 ms before the shot |
+| Duels | Opening duels won, 1v1 clutches won, time to kill, bullets per kill |
+| Range | Accuracy at close (<13 m), mid and long (>30 m) range |
+| Under pressure | Accuracy after taking damage, while flashed, and in the air |
+| Special kills | Wallbangs, through smoke, no-scopes, while flashed, in the air |
+| Trends | The key numbers per match, oldest to newest, in the "All matches" view |
 
-Everything is also split by weapon, and the spray chart shows hit rate for bullets 1 to 10+.
-Warmup and bots are ignored. Strengths and weaknesses compare your numbers to rough
-"average player" ranges in `crates/aim-core/src/insights.rs`; tune them there.
+Everything is also split by weapon where it makes sense. Warmup and bots are ignored.
+"Came into view" uses the game's own line-of-sight flag (the one the radar uses), so it is the
+real moment the enemy became visible, not a guess. Strengths and weaknesses compare your numbers
+to rough "average player" ranges in `crates/aim-core/src/insights.rs`; tune them there.
 
 ![Details](docs/screenshot-details.png)
 

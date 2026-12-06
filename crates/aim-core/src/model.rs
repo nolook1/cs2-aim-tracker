@@ -69,13 +69,81 @@ pub struct Hit {
     pub hitgroup: HitGroup,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Kill {
     pub tick: u32,
     pub attacker: SteamId,
     pub victim: SteamId,
     pub weapon: String,
     pub headshot: bool,
+    /// Bullet went through a wall or object first.
+    pub wallbang: bool,
+    pub through_smoke: bool,
+    /// Sniper kill without scoping in.
+    pub noscope: bool,
+    /// Killer was flashed.
+    pub attacker_blind: bool,
+    pub attacker_in_air: bool,
+}
+
+/// A player being flashed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Blind {
+    pub tick: u32,
+    pub victim: SteamId,
+    pub seconds: f32,
+}
+
+/// One round, from the end of freeze time until the round is over.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Round {
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub winner: Team,
+}
+
+/// Where a living player was and where they were looking on one tick.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct PlayerState {
+    pub id: SteamId,
+    pub team: Team,
+    /// Feet position in game units (1 unit ≈ 2.5 cm).
+    pub pos: [f32; 3],
+    /// Up/down view angle in degrees, negative is up.
+    pub pitch: f32,
+    /// Left/right view angle in degrees.
+    pub yaw: f32,
+    pub on_ground: bool,
+    /// 0 standing, 1 fully crouched.
+    pub duck: f32,
+    /// Player slot (controller entity index - 1), used by `spotted_by`.
+    pub slot: u8,
+    /// Bit `n` is set when the player in slot `n` can see this player
+    /// (the game's own line-of-sight check, the same one the radar uses).
+    pub spotted_by: u64,
+}
+
+impl PlayerState {
+    /// Can `other` see this player?
+    pub fn seen_by(&self, other: &PlayerState) -> bool {
+        other.slot < 64 && self.spotted_by & (1u64 << other.slot) != 0
+    }
+
+    /// Eye (and roughly head) position.
+    pub fn eye(&self) -> [f32; 3] {
+        [
+            self.pos[0],
+            self.pos[1],
+            self.pos[2] + 64.0 - 18.0 * self.duck,
+        ]
+    }
+}
+
+/// All living players on one tick of a live round.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Frame {
+    pub tick: u32,
+    pub players: Vec<PlayerState>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -119,9 +187,24 @@ pub struct MatchData {
     pub shots: Vec<Shot>,
     pub hits: Vec<Hit>,
     pub kills: Vec<Kill>,
+    pub blinds: Vec<Blind>,
+    pub rounds: Vec<Round>,
+    /// Player positions and view angles for every tick of every live round.
+    pub frames: Vec<Frame>,
 }
 
 impl MatchData {
+    /// The frame for `tick`, or the closest earlier one if it's at most a few ticks old.
+    pub fn frame_at(&self, tick: u32) -> Option<&Frame> {
+        let i = self.frames.partition_point(|f| f.tick <= tick);
+        let f = self.frames.get(i.checked_sub(1)?)?;
+        (tick - f.tick <= 4).then_some(f)
+    }
+
+    pub fn state_at(&self, tick: u32, id: SteamId) -> Option<&PlayerState> {
+        self.frame_at(tick)?.players.iter().find(|p| p.id == id)
+    }
+
     pub fn player_name(&self, id: SteamId) -> Option<&str> {
         self.players
             .iter()

@@ -31,7 +31,19 @@ fn main() -> anyhow::Result<()> {
         data.kills.len()
     );
 
-    eprintln!("score: {:?}", data.score);
+    eprintln!(
+        "score: {:?}, {} rounds, {} frames, {} blinds",
+        data.score,
+        data.rounds.len(),
+        data.frames.len(),
+        data.blinds.len()
+    );
+    if let Some(f) = data.frames.get(data.frames.len() / 2) {
+        eprintln!("sample frame {}: {:?}", f.tick, f.players.first());
+    }
+    for r in data.rounds.iter().take(3) {
+        eprintln!("  round {:?}", r);
+    }
     for p in &data.players {
         eprintln!("  {:?} {}", p.team, p.name);
     }
@@ -52,6 +64,47 @@ fn main() -> anyhow::Result<()> {
             .map(|r| r.pct().map_or("-".into(), |p| format!("{p:.0}")))
             .collect();
         println!("  spray by bullet {}", spray.join(" "));
+        let a = &p.advanced;
+        println!(
+            "  placement {:?}° split {:?} | ttd {:?}ms (n={}) | ttk {:?}ms | bullets/kill {:?}",
+            a.placement_deg(),
+            a.placement_split(),
+            a.time_to_damage_ms(),
+            a.time_to_damage.count(),
+            a.time_to_kill_ms(),
+            a.bullets_per_kill()
+        );
+        println!(
+            "  moving 1st {} | still acc {} | moving acc {}",
+            pct(&a.moving_first_bullets),
+            pct(&a.still_accuracy),
+            pct(&a.moving_accuracy)
+        );
+        println!(
+            "  preaim {} | adjust {} | flick {}",
+            pct(&a.preaim_accuracy),
+            pct(&a.adjust_accuracy),
+            pct(&a.flick_accuracy)
+        );
+        println!(
+            "  opening {} | 1v1 {} | range {} / {} / {}",
+            pct(&a.opening_duels),
+            pct(&a.clutches_1v1),
+            pct(&a.range_accuracy[0]),
+            pct(&a.range_accuracy[1]),
+            pct(&a.range_accuracy[2])
+        );
+        println!(
+            "  flashed {} | hurt {} | air {} | wb {} smoke {} noscope {} blind {} air {}",
+            pct(&a.flashed_accuracy),
+            pct(&a.hurt_accuracy),
+            pct(&a.airborne_accuracy),
+            a.wallbang_kills,
+            a.smoke_kills,
+            a.noscope_kills,
+            a.blind_kills,
+            a.air_kills
+        );
         for (w, c) in p.weapons_by_usage().into_iter().take(4) {
             println!(
                 "  {:<14}  acc {}  fb {}",

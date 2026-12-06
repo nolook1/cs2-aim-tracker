@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::advanced::{analyze_player, AdvancedCounts, ShotInfo};
 use crate::model::*;
 
 /// A hit counts towards a shot if it lands within this many ticks of it.
@@ -89,6 +90,9 @@ pub struct PlayerAimStats {
     pub overall: AimCounts,
     /// Same counts split by weapon, keyed by weapon name.
     pub weapons: BTreeMap<String, AimCounts>,
+    /// Placement, reaction, movement, duels and more.
+    #[serde(default)]
+    pub advanced: AdvancedCounts,
 }
 
 impl PlayerAimStats {
@@ -98,6 +102,7 @@ impl PlayerAimStats {
         for (w, c) in &o.weapons {
             self.weapons.entry(w.clone()).or_default().merge(c);
         }
+        self.advanced.merge(&o.advanced);
     }
 
     /// Weapons sorted by shots fired, most used first.
@@ -176,10 +181,12 @@ pub fn analyze_match(data: &MatchData) -> Vec<PlayerAimStats> {
 
         // Walk shots in order, tracking bursts.
         let mut bullet_in_burst = 0usize;
+        let mut burst_start = vec![0usize; shots.len()];
         for (i, s) in shots.iter().enumerate() {
             let new_burst =
                 i == 0 || shots[i - 1].weapon != s.weapon || s.tick - shots[i - 1].tick > burst_gap;
             bullet_in_burst = if new_burst { 0 } else { bullet_in_burst + 1 };
+            burst_start[i] = if new_burst { i } else { burst_start[i - 1] };
 
             let hit = shot_hit[i];
             let w = stats.weapons.entry(s.weapon.clone()).or_default();
@@ -196,6 +203,16 @@ pub fn analyze_match(data: &MatchData) -> Vec<PlayerAimStats> {
                 }
             }
         }
+
+        stats.advanced = analyze_player(
+            data,
+            player.steam_id,
+            &ShotInfo {
+                shots: &shots,
+                hit: &shot_hit,
+                burst_start: &burst_start,
+            },
+        );
 
         for (h, weapon) in hits.iter().zip(hit_weapon) {
             let w = stats.weapons.entry(weapon).or_default();
@@ -288,7 +305,9 @@ mod tests {
                 victim: 2,
                 weapon: "ak47".into(),
                 headshot: false,
+                ..Default::default()
             }],
+            ..Default::default()
         }
     }
 
