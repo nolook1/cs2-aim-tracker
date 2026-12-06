@@ -124,6 +124,9 @@ pub struct PlayerState {
     /// Bit `n` is set when the player in slot `n` can see this player
     /// (the game's own line-of-sight check, the same one the radar uses).
     pub spotted_by: u64,
+    /// Health, 0 to 100.
+    #[serde(default)]
+    pub health: u8,
 }
 
 impl PlayerState {
@@ -140,6 +143,42 @@ impl PlayerState {
             self.pos[2] + 64.0 - 18.0 * self.duck,
         ]
     }
+}
+
+/// Kind of grenade.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NadeKind {
+    Smoke,
+    Fire,
+    Flash,
+    He,
+}
+
+/// A grenade going off, for the replay. `end_tick` is when a smoke or fire
+/// went away (same as `tick` for flashes and HEs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Nade {
+    pub tick: u32,
+    pub end_tick: u32,
+    pub kind: NadeKind,
+    pub pos: [f32; 3],
+    /// Steam ID of the thrower, 0 if unknown.
+    pub thrower: SteamId,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BombKind {
+    Planted,
+    Defused,
+    Exploded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BombEvent {
+    pub tick: u32,
+    pub kind: BombKind,
+    /// Where it happened (the planter's or defuser's position), if known.
+    pub pos: Option<[f32; 3]>,
 }
 
 /// All living players on one tick of a live round.
@@ -192,6 +231,10 @@ pub struct MatchData {
     pub kills: Vec<Kill>,
     pub blinds: Vec<Blind>,
     pub rounds: Vec<Round>,
+    #[serde(default)]
+    pub nades: Vec<Nade>,
+    #[serde(default)]
+    pub bomb: Vec<BombEvent>,
     /// Player positions and view angles for every tick of every live round.
     /// Shared so filtered copies of a match (e.g. one side only) are cheap.
     #[serde(skip)]
@@ -232,6 +275,8 @@ impl MatchData {
                 .filter(|r| keep(r.start_tick))
                 .cloned()
                 .collect(),
+            nades: self.nades.iter().filter(|x| keep(x.tick)).cloned().collect(),
+            bomb: self.bomb.iter().filter(|x| keep(x.tick)).cloned().collect(),
             frames: self.frames.clone(),
         }
     }

@@ -42,6 +42,16 @@ to rough "average player" ranges in `crates/aim-core/src/insights.rs`; tune them
    to add every demo in a folder, or drop files and folders on the window.
 3. Pick yourself from the list of players once; the app remembers it.
 
+### Replay
+
+Select a match and open the **Replay** tab for a top-down view of every round: players with
+health and view direction, smokes, fires, flashes, HEs, the bomb, deaths and a kill feed.
+Pick a round, drag or click the timeline (your kills and deaths are marked on it), and play at
+0.5× to 4×. The map is drawn from where players walked in that match, so it needs no game files.
+The demo is read again when you open the replay, which takes a few seconds.
+
+![Replay](docs/screenshot-replay.png)
+
 ### FACEIT and auto-import
 
 Open **FACEIT & auto-import** in the sidebar:

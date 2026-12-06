@@ -3,6 +3,7 @@
 
 mod faceit;
 mod faceit_ui;
+mod replay;
 mod storage;
 mod ui;
 
@@ -102,6 +103,14 @@ impl Side {
     }
 }
 
+/// What a single match shows: the stats or the 2D replay.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    #[default]
+    Stats,
+    Replay,
+}
+
 pub enum FaceitState {
     NotLinked,
     Loading,
@@ -164,6 +173,9 @@ pub struct AimApp {
     side: Side,
     nick_field: TextField,
     key_field: TextField,
+    view: View,
+    /// The replay of the selected match, loaded when the Replay tab is opened.
+    replay: Option<replay::Replay>,
 }
 
 impl AimApp {
@@ -182,6 +194,8 @@ impl AimApp {
             side: Side::Both,
             nick_field,
             key_field,
+            view: View::Stats,
+            replay: None,
         };
         if !app.settings.faceit.nickname.is_empty() {
             app.refresh_faceit(cx);
@@ -371,6 +385,9 @@ impl AimApp {
             return;
         }
         let removed = self.demos.remove(ix);
+        if self.replay.as_ref().is_some_and(|r| r.path == removed.path) {
+            self.replay = None;
+        }
         self.settings.ignored.push(removed.path);
         self.scope = match self.scope {
             Scope::Demo(i) if i == ix => Scope::All,
@@ -383,7 +400,89 @@ impl AimApp {
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
+        if self.view == View::Replay {
+            self.open_replay(cx);
+        }
         cx.notify();
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        if view == View::Replay {
+            self.open_replay(cx);
+        } else if let Some(replay::Replay {
+            load: replay::ReplayLoad::Ready(r),
+            ..
+        }) = &mut self.replay
+        {
+            r.playing = false;
+        }
+        cx.notify();
+    }
+
+    /// Loads the replay for the selected match (parsing the demo again, since
+    /// positions aren't cached), unless it's already open.
+    fn open_replay(&mut self, cx: &mut Context<Self>) {
+        let Scope::Demo(i) = self.scope else {
+            return;
+        };
+        let Some(path) = self.demos.get(i).map(|d| d.path.clone()) else {
+            return;
+        };
+        if self.replay.as_ref().is_some_and(|r| r.path == path) {
+            return;
+        }
+        self.replay = Some(replay::Replay {
+            path: path.clone(),
+            load: replay::ReplayLoad::Loading,
+            ticker: None,
+        });
+        let job_path = path.clone();
+        let job = cx.background_executor().spawn(async move {
+            std::thread::Builder::new()
+                .name("replay-parser".into())
+                .stack_size(PARSER_STACK_SIZE)
+                .spawn(move || aim_core::parse_demo_file(&job_path).map(replay::ReplayData::new))
+                .map_err(anyhow::Error::from)
+                .and_then(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("the parser crashed on this demo")))
+                })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                let Some(r) = this.replay.as_mut().filter(|r| r.path == path) else {
+                    return;
+                };
+                match result {
+                    Ok(data) => {
+                        r.load = replay::ReplayLoad::Ready(Box::new(data));
+                        r.ticker = Some(replay::start_ticker(cx));
+                    }
+                    Err(e) => r.load = replay::ReplayLoad::Failed(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs `f` on the loaded replay and redraws.
+    pub fn with_replay(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut replay::ReplayData)) {
+        if let Some(replay::Replay {
+            load: replay::ReplayLoad::Ready(r),
+            ..
+        }) = &mut self.replay
+        {
+            f(r);
+            cx.notify();
+        }
     }
 
     pub fn set_last_n(&mut self, n: Option<u32>, cx: &mut Context<Self>) {

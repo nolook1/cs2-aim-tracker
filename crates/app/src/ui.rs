@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::storage::{DemoSummary, Outcome};
-use crate::{AimApp, Demo, Scope, Side, Status, RANGE_CHOICES};
+use crate::{AimApp, Demo, Scope, Side, Status, View, RANGE_CHOICES};
 
 pub(crate) mod color {
     pub const BG: u32 = 0x111318;
@@ -388,8 +388,27 @@ impl AimApp {
                 }))
         });
 
+        let replay_view = matches!(self.scope, Scope::Demo(_)) && self.view() == View::Replay;
+        let view_tabs = matches!(self.scope, Scope::Demo(_)).then(|| {
+            div()
+                .flex()
+                .gap_1()
+                .children([(View::Stats, "Stats"), (View::Replay, "Replay")].map(|(v, label)| {
+                    let selected = self.view() == v;
+                    button_owned(format!("view-{label}"), label)
+                        .when(selected, |d| {
+                            d.border_color(c(color::ACCENT)).text_color(c(color::ACCENT))
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_view(v, cx)
+                        }))
+                }))
+        });
+
         let body: AnyElement = if self.demos.is_empty() {
             empty_state().into_any_element()
+        } else if replay_view {
+            self.render_replay(cx).into_any_element()
         } else {
             match self.my_stats() {
                 Some(stats) => self.render_stats(&stats).into_any_element(),
@@ -426,11 +445,14 @@ impl AimApp {
                             )
                             .child(div().text_color(c(color::MUTED)).child(scope_sub)),
                     )
-                    .children(range_picker),
+                    .children(range_picker)
+                    .children(view_tabs),
             )
-            .when(!self.demos.is_empty(), |d| d.child(self.render_filters(cx)))
+            .when(!self.demos.is_empty() && !replay_view, |d| {
+                d.child(self.render_filters(cx))
+            })
             .child(body)
-            .when(self.my_stats().is_some(), |d| {
+            .when(self.my_stats().is_some() && !replay_view, |d| {
                 d.child(self.render_player_switch(cx))
             })
     }

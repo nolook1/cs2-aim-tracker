@@ -479,6 +479,13 @@ pub fn pretty_place(place: &str) -> String {
 pub fn pretty_weapon(w: &str) -> String {
     let s = match w {
         "ak47" => "AK-47",
+        "hegrenade" => "HE grenade",
+        "inferno" | "molotov" | "incgrenade" => "Fire",
+        "flashbang" => "Flashbang",
+        "smokegrenade" => "Smoke",
+        "decoy" => "Decoy",
+        "taser" => "Zeus",
+        "world" => "Fall",
         "m4a1" => "M4A4",
         "m4a1_s" => "M4A1-S",
         "awp" => "AWP",
@@ -512,6 +519,7 @@ pub fn pretty_weapon(w: &str) -> String {
         "negev" => "Negev",
         "g3sg1" => "G3SG1",
         "scar20" => "SCAR-20",
+        k if k.starts_with("knife") || k.starts_with("bayonet") => "Knife",
         other => return other.to_uppercase(),
     };
     s.to_string()

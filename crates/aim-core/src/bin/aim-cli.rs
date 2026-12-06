@@ -38,6 +38,10 @@ fn main() -> anyhow::Result<()> {
         data.frames.len(),
         data.blinds.len()
     );
+    eprintln!("{} nades, bomb {:?}", data.nades.len(), data.bomb.iter().take(3).collect::<Vec<_>>());
+    for n in data.nades.iter().take(4) {
+        eprintln!("  nade {:?}", n);
+    }
     if let Some(f) = data.frames.get(data.frames.len() / 2) {
         eprintln!("sample frame {}: {:?}", f.tick, f.players.first());
     }

@@ -89,6 +89,8 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
         kills: c.kills,
         blinds: c.blinds,
         rounds: c.rounds,
+        nades: c.nades,
+        bomb: c.bomb,
         frames: std::sync::Arc::new(c.frames),
     })
 }
@@ -105,6 +107,10 @@ struct Collector {
     kills: Vec<Kill>,
     blinds: Vec<Blind>,
     rounds: Vec<Round>,
+    nades: Vec<Nade>,
+    /// Smokes and fires still burning, by grenade entity id -> index in `nades`.
+    open_nades: HashMap<i32, usize>,
+    bomb: Vec<BombEvent>,
     frames: Vec<Frame>,
     /// Tick the current round went live (freeze time ended), if one is running.
     live_since: Option<u32>,
@@ -158,6 +164,9 @@ impl Collector {
                 return Ok(());
             }
             "weapon_fire" | "player_hurt" | "player_death" | "player_blind" => {}
+            "smokegrenade_detonate" | "inferno_startburn" | "flashbang_detonate"
+            | "hegrenade_detonate" | "smokegrenade_expired" | "inferno_expire"
+            | "bomb_planted" | "bomb_defused" | "bomb_exploded" => {}
             _ => return Ok(()),
         }
         if is_warmup(ctx) {
@@ -241,6 +250,66 @@ impl Collector {
                     victim,
                     seconds,
                 });
+            }
+            "smokegrenade_detonate" | "inferno_startburn" | "flashbang_detonate"
+            | "hegrenade_detonate" => {
+                let kind = match name {
+                    "smokegrenade_detonate" => NadeKind::Smoke,
+                    "inferno_startburn" => NadeKind::Fire,
+                    "flashbang_detonate" => NadeKind::Flash,
+                    _ => NadeKind::He,
+                };
+                let (Some(x), Some(y), Some(z)) =
+                    (get_f32(ge, "x"), get_f32(ge, "y"), get_f32(ge, "z"))
+                else {
+                    return Ok(());
+                };
+                let thrower = self.player_from_event(ctx, ge, "userid").unwrap_or(0);
+                if matches!(kind, NadeKind::Smoke | NadeKind::Fire) {
+                    if let Some(id) = get_i32(ge, "entityid") {
+                        self.open_nades.insert(id, self.nades.len());
+                    }
+                }
+                // Smokes last ~18 s and fires ~7 s unless we see them end sooner.
+                let secs = match kind {
+                    NadeKind::Smoke => 18.0,
+                    NadeKind::Fire => 7.0,
+                    _ => 0.0,
+                };
+                self.nades.push(Nade {
+                    tick,
+                    end_tick: tick + (secs * 64.0) as u32,
+                    kind,
+                    pos: [x, y, z],
+                    thrower,
+                });
+            }
+            "smokegrenade_expired" | "inferno_expire" => {
+                if let Some(i) = get_i32(ge, "entityid").and_then(|id| self.open_nades.remove(&id)) {
+                    self.nades[i].end_tick = tick;
+                }
+            }
+            "bomb_planted" | "bomb_defused" | "bomb_exploded" => {
+                let kind = match name {
+                    "bomb_planted" => BombKind::Planted,
+                    "bomb_defused" => BombKind::Defused,
+                    _ => BombKind::Exploded,
+                };
+                let pos = match kind {
+                    BombKind::Exploded => self
+                        .bomb
+                        .iter()
+                        .rev()
+                        .find(|b| b.kind == BombKind::Planted)
+                        .and_then(|b| b.pos),
+                    _ => self.player_from_event(ctx, ge, "userid").and_then(|id| {
+                        self.frames
+                            .last()
+                            .and_then(|f| f.players.iter().find(|p| p.id == id))
+                            .map(|p| p.pos)
+                    }),
+                };
+                self.bomb.push(BombEvent { tick, kind, pos });
             }
             _ => {}
         }
@@ -397,6 +466,7 @@ fn pawn_state(pawn: &Entity, id: SteamId, slot: u8) -> Option<PlayerState> {
             let hi: u32 = prop(pawn, "m_entitySpottedState.m_bSpottedByMask.0001").unwrap_or(0);
             (hi as u64) << 32 | lo as u64
         },
+        health: prop::<i32>(pawn, "m_iHealth").unwrap_or(100).clamp(0, 100) as u8,
     })
 }
 
@@ -422,6 +492,10 @@ where
 
 fn get_i32(ge: &GameEvent, key: &str) -> Option<i32> {
     ge.get_value(key).ok()?.try_into().ok()
+}
+
+fn get_f32(ge: &GameEvent, key: &str) -> Option<f32> {
+    ge.get_value(key).ok().and_then(|v| v.try_into().ok())
 }
 
 fn get_bool(ge: &GameEvent, key: &str) -> Option<bool> {
