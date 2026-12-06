@@ -1,3 +1,6 @@
+// No console window behind the app in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! CS2 Aim Tracker: a small desktop app that reads your CS2 demos and shows
 //! how you aim, with plain-language strengths and weaknesses.
 
