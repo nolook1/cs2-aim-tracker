@@ -108,6 +108,9 @@ pub(crate) fn panel() -> Div {
 
 impl Render for AimApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.view() == View::Heatmap && self.scope != Scope::Faceit {
+            self.ensure_heat(cx);
+        }
         div()
             .id("root")
             .flex()
@@ -389,11 +392,17 @@ impl AimApp {
         });
 
         let replay_view = matches!(self.scope, Scope::Demo(_)) && self.view() == View::Replay;
-        let view_tabs = matches!(self.scope, Scope::Demo(_)).then(|| {
+        let heat_view = self.view() == View::Heatmap;
+        let tabs: &[(View, &str)] = if matches!(self.scope, Scope::Demo(_)) {
+            &[(View::Stats, "Stats"), (View::Replay, "Replay"), (View::Heatmap, "Heatmaps")]
+        } else {
+            &[(View::Stats, "Stats"), (View::Heatmap, "Heatmaps")]
+        };
+        let view_tabs = (!self.demos.is_empty()).then(|| {
             div()
                 .flex()
                 .gap_1()
-                .children([(View::Stats, "Stats"), (View::Replay, "Replay")].map(|(v, label)| {
+                .children(tabs.iter().map(|&(v, label)| {
                     let selected = self.view() == v;
                     button_owned(format!("view-{label}"), label)
                         .when(selected, |d| {
@@ -409,6 +418,8 @@ impl AimApp {
             empty_state().into_any_element()
         } else if replay_view {
             self.render_replay(cx).into_any_element()
+        } else if heat_view {
+            self.render_heatmap(cx).into_any_element()
         } else {
             match self.my_stats() {
                 Some(stats) => self.render_stats(&stats).into_any_element(),
@@ -452,7 +463,7 @@ impl AimApp {
                 d.child(self.render_filters(cx))
             })
             .child(body)
-            .when(self.my_stats().is_some() && !replay_view, |d| {
+            .when(self.my_stats().is_some() && !replay_view && !heat_view, |d| {
                 d.child(self.render_player_switch(cx))
             })
     }
@@ -476,8 +487,11 @@ impl AimApp {
                 .hover(|s| s.bg(c(color::PANEL_HOVER)))
                 .child(label)
         }
+        // Heatmaps show one map at a time, so there's no "All maps" there.
+        let heat_view = self.view() == View::Heatmap;
+        let heat_map = heat_view.then(|| self.heat_sources().map(|s| s.0)).flatten();
         let maps = (self.scope == Scope::All).then(|| {
-            let mut options: Vec<Option<String>> = vec![None];
+            let mut options: Vec<Option<String>> = if heat_view { vec![] } else { vec![None] };
             options.extend(self.maps_played().into_iter().map(Some));
             div()
                 .flex()
@@ -485,7 +499,7 @@ impl AimApp {
                 .gap_1()
                 .children(options.into_iter().map(|m| {
                     let label = m.as_deref().map_or("All maps".to_string(), pretty_map);
-                    let selected = self.map_filter == m;
+                    let selected = if heat_view { heat_map == m } else { self.map_filter == m };
                     chip(format!("map-{label}"), label, selected).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.set_map_filter(m.clone(), cx),
                     ))

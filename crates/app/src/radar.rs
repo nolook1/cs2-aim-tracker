@@ -76,6 +76,71 @@ pub fn load(map: &str) -> Result<Radar> {
     })
 }
 
+/// A radar cropped to the drawn area, ready to show.
+pub struct Cropped {
+    pub levels: Vec<Level>,
+    /// World X of the left edge.
+    pub min_x: f32,
+    /// World Y of the top edge.
+    pub max_y: f32,
+    /// World units covered by the (square) image's width.
+    pub size: f32,
+}
+
+/// Loads the radar and crops away the empty margins around the map.
+pub fn load_cropped(map: &str) -> Result<Cropped> {
+    let mut radar = load(map)?;
+    let (x0, y0, side) = crop_square(&radar.levels);
+    for l in &mut radar.levels {
+        l.image = image::imageops::crop_imm(&l.image, x0, y0, side, side).to_image();
+    }
+    Ok(Cropped {
+        min_x: radar.pos_x + x0 as f32 * radar.scale,
+        max_y: radar.pos_y - y0 as f32 * radar.scale,
+        size: radar.scale * side as f32,
+        levels: radar.levels,
+    })
+}
+
+/// Button label for a level, e.g. "Upper" / "Lower" on Nuke.
+pub fn level_label(levels: usize, name: &str) -> &'static str {
+    match (levels, name) {
+        (1, _) => "Map",
+        (_, "default") => "Upper",
+        (_, "lower") => "Lower",
+        _ => "Level",
+    }
+}
+
+/// The smallest square (with a small margin) holding every visible pixel of
+/// every level: (left, top, side).
+fn crop_square(levels: &[Level]) -> (u32, u32, u32) {
+    let Some(first) = levels.first() else {
+        return (0, 0, 1);
+    };
+    let (w, h) = first.image.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for l in levels {
+        for (x, y, p) in l.image.enumerate_pixels() {
+            if p.0[3] > 16 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return (0, 0, w.min(h));
+    }
+    let side = ((x1 - x0).max(y1 - y0) + 24).min(w.min(h));
+    let cx = (x0 + x1) / 2;
+    let cy = (y0 + y1) / 2;
+    let left = cx.saturating_sub(side / 2).min(w - side);
+    let top = cy.saturating_sub(side / 2).min(h - side);
+    (left, top, side)
+}
+
 fn fetch_text(dir: &Path, file: &str) -> Result<String> {
     String::from_utf8(fetch_bytes(dir, file)?).context("overview file isn't text")
 }

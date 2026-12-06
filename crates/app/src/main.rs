@@ -3,6 +3,7 @@
 
 mod faceit;
 mod faceit_ui;
+mod heatmap;
 mod radar;
 mod replay;
 mod storage;
@@ -110,6 +111,7 @@ pub enum View {
     #[default]
     Stats,
     Replay,
+    Heatmap,
 }
 
 pub enum FaceitState {
@@ -177,6 +179,10 @@ pub struct AimApp {
     view: View,
     /// The replay of the selected match, loaded when the Replay tab is opened.
     replay: Option<replay::Replay>,
+    heat_layer: heatmap::HeatLayer,
+    /// Level shown on two-level maps (0 = upper).
+    heat_level: usize,
+    heat: Option<heatmap::HeatCache>,
 }
 
 impl AimApp {
@@ -197,6 +203,9 @@ impl AimApp {
             key_field,
             view: View::Stats,
             replay: None,
+            heat_layer: heatmap::HeatLayer::default(),
+            heat_level: 0,
+            heat: None,
         };
         if !app.settings.faceit.nickname.is_empty() {
             app.refresh_faceit(cx);

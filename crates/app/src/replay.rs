@@ -88,29 +88,19 @@ pub struct ReplayData {
 
 impl ReplayData {
     pub fn new(data: MatchData) -> Self {
-        let (levels, view, radar_error) = match crate::radar::load(&data.map) {
-            Ok(mut radar) => {
-                // Radar images have wide empty margins: crop to the drawn part.
-                let (x0, y0, side) = crop_square(&radar.levels);
-                for l in &mut radar.levels {
-                    l.image = image::imageops::crop_imm(&l.image, x0, y0, side, side).to_image();
-                }
+        let (levels, view, radar_error) = match crate::radar::load_cropped(&data.map) {
+            Ok(radar) => {
                 let view = MapView {
-                    min_x: radar.pos_x + x0 as f32 * radar.scale,
-                    max_y: radar.pos_y - y0 as f32 * radar.scale,
-                    size: radar.scale * side as f32,
+                    min_x: radar.min_x,
+                    max_y: radar.max_y,
+                    size: radar.size,
                 };
                 let n = radar.levels.len();
                 let levels = radar
                     .levels
                     .into_iter()
                     .map(|l| MapLevel {
-                        label: match (n, l.name.as_str()) {
-                            (1, _) => "Map",
-                            (_, "default") => "Upper",
-                            (_, "lower") => "Lower",
-                            _ => "Level",
-                        },
+                        label: crate::radar::level_label(n, &l.name),
                         min_z: l.min_z,
                         max_z: l.max_z,
                         img: Arc::new(to_render_image(l.image)),
@@ -219,37 +209,8 @@ impl ReplayData {
     }
 }
 
-/// The smallest square (with a small margin) holding every visible pixel of
-/// every level: (left, top, side).
-fn crop_square(levels: &[crate::radar::Level]) -> (u32, u32, u32) {
-    let Some(first) = levels.first() else {
-        return (0, 0, 1);
-    };
-    let (w, h) = first.image.dimensions();
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for l in levels {
-        for (x, y, p) in l.image.enumerate_pixels() {
-            if p.0[3] > 16 {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-        }
-    }
-    if x1 < x0 || y1 < y0 {
-        return (0, 0, w.min(h));
-    }
-    let side = ((x1 - x0).max(y1 - y0) + 24).min(w.min(h));
-    let cx = (x0 + x1) / 2;
-    let cy = (y0 + y1) / 2;
-    let left = cx.saturating_sub(side / 2).min(w - side);
-    let top = cy.saturating_sub(side / 2).min(h - side);
-    (left, top, side)
-}
-
 /// Puts a radar PNG on the app background and converts it to opaque BGRA.
-fn to_render_image(mut img: image::RgbaImage) -> RenderImage {
+pub(crate) fn to_render_image(mut img: image::RgbaImage) -> RenderImage {
     let bg = [0x0d_u32, 0x0f, 0x14];
     for px in img.pixels_mut() {
         let [r, g, b, a] = px.0;

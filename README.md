@@ -58,6 +58,17 @@ The demo is read again when you open the replay, which takes a few seconds.
 
 ![Replay](docs/screenshot-replay.png)
 
+### Heatmaps
+
+Open the **Heatmaps** tab (on "All matches" or a single match) to see layers on the radar for one
+map at a time, combining the matches in range and filtered by side:
+where you play (time alive), where you get kills, where you die, where you win fights
+(green = more kills than deaths, red = the opposite), where you're killed from (the killer's spot),
+where you deal damage, and your utility (where your smokes, fires, flashes and HEs went off).
+Positions are saved with each analysed match, so heatmaps don't re-read the demos.
+
+![Heatmap](docs/screenshot-heatmap.png)
+
 ### FACEIT and auto-import
 
 Open **FACEIT & auto-import** in the sidebar:

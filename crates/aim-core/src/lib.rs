@@ -2,6 +2,7 @@
 //! Has no UI dependencies so it can be tested and used from the CLI.
 
 pub mod advanced;
+pub mod heat;
 pub mod insights;
 pub mod metrics;
 pub mod model;
