@@ -278,14 +278,22 @@ fn advanced_insights(stats: &PlayerAimStats, out: &mut Vec<Insight>) {
         }
     }
 
+    let dc = &a.deaths_covered;
+    if dc.total >= 10 {
+        let alone = 100.0 - dc.pct().unwrap_or(0.0);
+        if alone >= 50.0 {
+            push(out, Weakness, format!("Dying alone: {alone:.0}% of your deaths had no teammate close enough to trade"),
+                "Nobody near you could see or reach your killer. Play closer to a teammate, or only take those fights when you have info.");
+        }
+    }
     let dt = &a.deaths_traded;
     if dt.total >= 10 {
         let p = dt.pct().unwrap_or(0.0);
         if p < 25.0 {
-            push(out, Weakness, format!("Untraded deaths: only {p:.0}% of your deaths were traded (typical 25–40%)"),
-                "You often die where teammates can't punish your killer. Play closer to a teammate or let them see the same angle.");
+            push(out, Weakness, format!("Untraded deaths: teammates traded only {p:.0}% of the deaths they could have"),
+                "A teammate was in position but your killer survived. Talk about where you're fighting so they're ready to swing.");
         } else if p >= 40.0 {
-            push(out, Strength, format!("Tradeable: {p:.0}% of your deaths were traded"),
+            push(out, Strength, format!("Well traded: {p:.0}% of your tradeable deaths were traded"),
                 "When you die, a teammate usually gets the kill back, so you're playing well with the team.");
         }
     }

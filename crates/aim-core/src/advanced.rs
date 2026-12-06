@@ -106,11 +106,14 @@ pub struct AdvancedCounts {
     pub hurt_accuracy: Ratio,
     pub airborne_accuracy: Ratio,
 
-    /// Your deaths where a teammate killed your killer within 3 s (`hits` = traded).
+    /// Your deaths where a teammate was in position to trade (`total`),
+    /// and how many of those they did trade within 3 s (`hits`).
     pub deaths_traded: Ratio,
-    /// Teammate deaths (while you were alive) that you traded within 3 s.
+    /// All your deaths (`total`) and how many had a teammate in position (`hits`).
+    pub deaths_covered: Ratio,
+    /// Teammate deaths you were in position to trade (`total`), and how many you traded (`hits`).
     pub trades_made: Ratio,
-    /// Deaths per map callout, keyed `map|place` (`hits` = traded).
+    /// Deaths per map callout, keyed `map|place` (`hits` = no teammate in position).
     pub deaths_by_place: BTreeMap<String, Ratio>,
     /// Kills per map callout where you stood, keyed `map|place`.
     pub kills_by_place: BTreeMap<String, u32>,
@@ -147,6 +150,7 @@ impl AdvancedCounts {
         self.airborne_accuracy.merge(&o.airborne_accuracy);
         self.deaths_traded.merge(&o.deaths_traded);
         self.trades_made.merge(&o.trades_made);
+        self.deaths_covered.merge(&o.deaths_covered);
         for (k, v) in &o.deaths_by_place {
             self.deaths_by_place.entry(k.clone()).or_default().merge(v);
         }
@@ -190,6 +194,9 @@ impl AdvancedCounts {
 const FLICK_SECS: f32 = 0.15;
 /// A death counts as traded if the killer dies within this time.
 const TRADE_SECS: f32 = 3.0;
+/// A player can trade if they see the killer in the trade window, or are this
+/// close to them (about 12 m) when the kill happens.
+const TRADE_RANGE: f32 = 500.0;
 /// Hits on the same enemy closer together than this belong to one fight.
 const ENGAGEMENT_GAP_SECS: f32 = 5.0;
 /// How far back we look for the enemy entering view.
@@ -472,6 +479,20 @@ pub fn analyze_player(data: &MatchData, me: SteamId, info: &ShotInfo) -> Advance
         let place = if place.is_empty() { "Unknown" } else { place };
         format!("{}|{}", data.map, place)
     };
+    // Could `who` realistically trade a kill by `killer` at `tick`? They must be
+    // alive and either near the killer or see them before the window ends.
+    let could_trade = |who: SteamId, killer: SteamId, tick: u32| -> bool {
+        let near = data
+            .state_at(tick, who)
+            .zip(data.state_at(tick, killer))
+            .is_some_and(|(w, k)| distance(w, k) <= TRADE_RANGE);
+        near || (tick..=tick + window).step_by(2).any(|t| {
+            match (data.state_at(t, who), data.state_at(t, killer)) {
+                (Some(w), Some(k)) => k.seen_by(w),
+                _ => false,
+            }
+        })
+    };
     for k in &data.kills {
         if k.victim == me {
             let Some(team) = my_team(k.tick) else {
@@ -484,11 +505,20 @@ pub fn analyze_player(data: &MatchData, me: SteamId, info: &ShotInfo) -> Advance
                     && t.attacker != me
                     && team_of(t.attacker, t.tick) == Some(team)
             });
-            out.deaths_traded.add(traded);
+            let covered = traded
+                || data.frame_at(k.tick).is_some_and(|f| {
+                    f.players.iter().any(|p| {
+                        p.id != me && p.team == team && could_trade(p.id, k.attacker, k.tick)
+                    })
+                });
+            out.deaths_covered.add(covered);
+            if covered {
+                out.deaths_traded.add(traded);
+            }
             out.deaths_by_place
                 .entry(key(&k.victim_place))
                 .or_default()
-                .add(traded);
+                .add(!covered);
         } else if k.attacker == me {
             *out.kills_by_place
                 .entry(key(&k.attacker_place))
@@ -508,7 +538,9 @@ pub fn analyze_player(data: &MatchData, me: SteamId, info: &ShotInfo) -> Advance
                     && t.tick >= k.tick
                     && t.tick - k.tick <= window
             });
-            out.trades_made.add(traded);
+            if traded || could_trade(me, k.attacker, k.tick) {
+                out.trades_made.add(traded);
+            }
         }
     }
 

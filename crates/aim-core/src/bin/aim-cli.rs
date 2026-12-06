@@ -106,14 +106,15 @@ fn main() -> anyhow::Result<()> {
             a.air_kills
         );
         println!(
-            "  deaths traded {} | trades made {}",
+            "  deaths covered {} | covered deaths traded {} | trades made {}",
+            pct(&a.deaths_covered),
             pct(&a.deaths_traded),
             pct(&a.trades_made)
         );
         let mut places: Vec<_> = a.deaths_by_place.iter().collect();
         places.sort_by_key(|(_, r)| std::cmp::Reverse(r.total));
         for (place, r) in places.into_iter().take(4) {
-            println!("    died at {place}: {} (traded {})", r.total, pct(r));
+            println!("    died at {place}: {} (alone {})", r.total, r.hits);
         }
         for (label, side) in [("T", &p.t_side), ("CT", &p.ct_side)] {
             if let Some(sd) = side {

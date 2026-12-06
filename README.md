@@ -23,8 +23,8 @@ with plain-language strengths and weaknesses. Everything runs locally.
 | Under pressure | Accuracy after taking damage, while flashed, and in the air |
 | Special kills | Wallbangs, through smoke, no-scopes, while flashed, in the air |
 | Trends | The key numbers per match, oldest to newest, in the "All matches" view |
-| Trading | Share of your deaths a teammate traded within 3 s, and share of teammates' deaths you traded |
-| Where you die | Map callouts where you die most, and how often those deaths were traded |
+| Trading | Only counts trades that were possible: someone saw the killer within 3 s or was within about 12 m. Shows how often a teammate was in position when you died, how many of those deaths were traded, and how many of your own trade chances you took |
+| Where you die | Map callouts where you die most, and how many of those deaths had nobody in position to trade |
 | Map and side filters | In "All matches", narrow every number to one map and/or to T side or CT side |
 
 Everything is also split by weapon where it makes sense. Warmup and bots are ignored.

@@ -881,7 +881,7 @@ fn render_trading(a: &AdvancedCounts) -> impl IntoElement {
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .child(format!("{} deaths · {} traded", r.total, pct_text(r))),
+                    .child(format!("{} deaths · {} alone", r.total, r.hits)),
             )
     });
     let kill_spots = kills
@@ -895,8 +895,9 @@ fn render_trading(a: &AdvancedCounts) -> impl IntoElement {
         panel()
             .flex()
             .flex_col()
-            .child(ratio_bar("Your deaths traded", &a.deaths_traded, color::GOOD))
-            .child(ratio_bar("Teammates you traded", &a.trades_made, color::GOOD))
+            .child(ratio_bar("Teammate in position", &a.deaths_covered, color::GOOD))
+            .child(ratio_bar("Those deaths traded", &a.deaths_traded, color::GOOD))
+            .child(ratio_bar("Your trade chances taken", &a.trades_made, color::GOOD))
             .child(
                 div()
                     .pt_3()
@@ -914,7 +915,7 @@ fn render_trading(a: &AdvancedCounts) -> impl IntoElement {
                 )
             })
             .child(note(
-                "A death is traded when a teammate kills your killer within 3 s. \"Teammates you traded\" counts teammate deaths while you were alive.",
+                "Someone is in position to trade when they see the killer within 3 s of the kill, or are within about 12 m of them. Trades only count deaths where that was possible. \"Teammate in position\" is the share of your deaths where someone could trade. \"Alone\" means nobody could.",
             )),
     )
 }
