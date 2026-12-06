@@ -3,6 +3,7 @@
 
 mod faceit;
 mod faceit_ui;
+mod radar;
 mod replay;
 mod storage;
 mod ui;

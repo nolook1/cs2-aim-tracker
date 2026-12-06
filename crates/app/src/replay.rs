@@ -17,7 +17,7 @@ use crate::ui::{button_owned, c, color, note, panel, section};
 use crate::AimApp;
 
 /// Size of the drawn map in pixels.
-const MAP_PX: f32 = 600.0;
+const MAP_PX: f32 = 640.0;
 /// Resolution of the generated map image.
 const GRID: usize = 512;
 /// Number of clickable segments in the timeline.
@@ -64,11 +64,22 @@ impl MapView {
     }
 }
 
+/// One map image and the heights it covers (Nuke and Vertigo have two).
+pub struct MapLevel {
+    pub label: &'static str,
+    pub min_z: f32,
+    pub max_z: f32,
+    pub img: Arc<RenderImage>,
+}
+
 pub struct ReplayData {
     pub data: MatchData,
     pub names: HashMap<SteamId, String>,
-    pub map_img: Arc<RenderImage>,
+    pub levels: Vec<MapLevel>,
+    pub level: usize,
     pub view: MapView,
+    /// Why the real radar couldn't be used, if it couldn't.
+    pub radar_error: Option<String>,
     pub round: usize,
     pub tick: f32,
     pub playing: bool,
@@ -77,7 +88,47 @@ pub struct ReplayData {
 
 impl ReplayData {
     pub fn new(data: MatchData) -> Self {
-        let (map_img, view) = build_map_image(&data);
+        let (levels, view, radar_error) = match crate::radar::load(&data.map) {
+            Ok(mut radar) => {
+                // Radar images have wide empty margins: crop to the drawn part.
+                let (x0, y0, side) = crop_square(&radar.levels);
+                for l in &mut radar.levels {
+                    l.image = image::imageops::crop_imm(&l.image, x0, y0, side, side).to_image();
+                }
+                let view = MapView {
+                    min_x: radar.pos_x + x0 as f32 * radar.scale,
+                    max_y: radar.pos_y - y0 as f32 * radar.scale,
+                    size: radar.scale * side as f32,
+                };
+                let n = radar.levels.len();
+                let levels = radar
+                    .levels
+                    .into_iter()
+                    .map(|l| MapLevel {
+                        label: match (n, l.name.as_str()) {
+                            (1, _) => "Map",
+                            (_, "default") => "Upper",
+                            (_, "lower") => "Lower",
+                            _ => "Level",
+                        },
+                        min_z: l.min_z,
+                        max_z: l.max_z,
+                        img: Arc::new(to_render_image(l.image)),
+                    })
+                    .collect();
+                (levels, view, None)
+            }
+            Err(e) => {
+                let (img, view) = build_map_image(&data);
+                let level = MapLevel {
+                    label: "Map",
+                    min_z: f32::MIN,
+                    max_z: f32::MAX,
+                    img: Arc::new(img),
+                };
+                (vec![level], view, Some(format!("{e:#}")))
+            }
+        };
         let names = data
             .players
             .iter()
@@ -87,8 +138,10 @@ impl ReplayData {
         Self {
             data,
             names,
-            map_img: Arc::new(map_img),
+            levels,
+            level: 0,
             view,
+            radar_error,
             round: 0,
             tick,
             playing: false,
@@ -154,9 +207,57 @@ impl ReplayData {
         })
     }
 
+    /// Is this height on the level being shown? (Always true on one-level maps.)
+    fn on_level(&self, z: f32) -> bool {
+        self.levels
+            .get(self.level)
+            .is_none_or(|l| z >= l.min_z && z < l.max_z)
+    }
+
     fn name(&self, id: SteamId) -> &str {
         self.names.get(&id).map_or("?", |s| s.as_str())
     }
+}
+
+/// The smallest square (with a small margin) holding every visible pixel of
+/// every level: (left, top, side).
+fn crop_square(levels: &[crate::radar::Level]) -> (u32, u32, u32) {
+    let Some(first) = levels.first() else {
+        return (0, 0, 1);
+    };
+    let (w, h) = first.image.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for l in levels {
+        for (x, y, p) in l.image.enumerate_pixels() {
+            if p.0[3] > 16 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return (0, 0, w.min(h));
+    }
+    let side = ((x1 - x0).max(y1 - y0) + 24).min(w.min(h));
+    let cx = (x0 + x1) / 2;
+    let cy = (y0 + y1) / 2;
+    let left = cx.saturating_sub(side / 2).min(w - side);
+    let top = cy.saturating_sub(side / 2).min(h - side);
+    (left, top, side)
+}
+
+/// Puts a radar PNG on the app background and converts it to opaque BGRA.
+fn to_render_image(mut img: image::RgbaImage) -> RenderImage {
+    let bg = [0x0d_u32, 0x0f, 0x14];
+    for px in img.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let a = a as u32;
+        let mix = |c: u8, bgc: u32| ((c as u32 * a + bgc * (255 - a)) / 255) as u8;
+        px.0 = [mix(b, bg[2]), mix(g, bg[1]), mix(r, bg[0]), 0xff];
+    }
+    RenderImage::new(vec![image::Frame::new(img)])
 }
 
 /// Draws the map from every position players stood on during the match,
@@ -299,7 +400,7 @@ impl AimApp {
         // --- Map layers ---
         let mut layers: Vec<gpui::AnyElement> = Vec::new();
         layers.push(
-            img(ImageSource::Render(r.map_img.clone()))
+            img(ImageSource::Render(r.levels[r.level].img.clone()))
                 .absolute()
                 .left_0()
                 .top_0()
@@ -325,6 +426,7 @@ impl AimApp {
             layers.push(
                 circle(x, y, view.units_to_px(radius).max(4.0))
                     .bg(rgba(fill))
+                    .when(!r.on_level(n.pos[2]), |d| d.opacity(0.3))
                     .into_any_element(),
             );
         }
@@ -377,6 +479,7 @@ impl AimApp {
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(if mine { 0xffffff } else { 0x9097a5 }))
+                        .when(!r.on_level(pos[2]), |d| d.opacity(0.3))
                         .child("✕")
                         .into_any_element(),
                 );
@@ -396,9 +499,11 @@ impl AimApp {
                 let yaw = p.yaw.to_radians();
                 let (dx, dy) = (yaw.cos(), -yaw.sin());
                 let col = team_color(p.team);
+                let fade = if r.on_level(p.pos[2]) { 1.0 } else { 0.3 };
                 layers.push(
                     circle(x + dx * 11.0, y + dy * 11.0, 2.5)
                         .bg(c(col))
+                        .opacity(fade)
                         .into_any_element(),
                 );
                 layers.push(
@@ -407,6 +512,7 @@ impl AimApp {
                         .border_2()
                         .border_color(c(if is_me { 0xffffff } else { 0x111318 }))
                         .when(flashed, |d| d.bg(rgba(0xffffffd0)))
+                        .opacity(fade)
                         .into_any_element(),
                 );
                 let name = r.name(p.id);
@@ -420,6 +526,7 @@ impl AimApp {
                         .whitespace_nowrap()
                         .text_color(c(if is_me { 0xffffff } else { 0xc9ced8 }))
                         .when(is_me, |d| d.font_weight(FontWeight::BOLD))
+                        .opacity(fade)
                         .child(format!("{name} {}", p.health))
                         .into_any_element(),
                 );
@@ -480,12 +587,25 @@ impl AimApp {
                     .child(div().text_color(c(team_color(side_of(k.victim)))).child(r.name(k.victim).to_string()))
             });
 
+        let level_buttons = (r.levels.len() > 1).then(|| {
+            div().flex().gap_1().children(r.levels.iter().enumerate().map(|(i, l)| {
+                button_owned(format!("level-{i}"), l.label)
+                    .when(i == r.level, |d| {
+                        d.border_color(c(color::ACCENT)).text_color(c(color::ACCENT))
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.with_replay(cx, |r| r.level = i);
+                    }))
+            }))
+        });
+
         let info = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w(px(0.))
             .gap_3()
+            .children(level_buttons)
             .child(
                 div()
                     .flex()
@@ -530,9 +650,10 @@ impl AimApp {
                     .child(info),
             )
             .child(self.render_timeline(r, cx))
-            .child(note(
-                "The map is drawn from where players walked in this match, lighter is higher. Circles: grey smoke, orange fire, white flash, red HE. A white ring means you, a white dot means flashed.",
-            ))
+            .child(note(&match &r.radar_error {
+                None => "Circles: grey smoke, orange fire, white flash, red HE. A white ring marks you, a white fill means flashed. On Nuke and Vertigo, players on the other level are faded.".to_string(),
+                Some(e) => format!("Couldn't get the radar image ({e}), so the map is drawn from where players walked. Put {map}.png and {map}.txt from the game's overviews in the app's radars folder to use your own.", map = r.data.map),
+            }))
     }
 
     fn render_timeline(&self, r: &ReplayData, cx: &mut Context<Self>) -> impl IntoElement {

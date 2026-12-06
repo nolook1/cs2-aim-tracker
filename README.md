@@ -47,7 +47,13 @@ to rough "average player" ranges in `crates/aim-core/src/insights.rs`; tune them
 Select a match and open the **Replay** tab for a top-down view of every round: players with
 health and view direction, smokes, fires, flashes, HEs, the bomb, deaths and a kill feed.
 Pick a round, drag or click the timeline (your kills and deaths are marked on it), and play at
-0.5× to 4×. The map is drawn from where players walked in that match, so it needs no game files.
+0.5× to 4×. Nuke and Vertigo get Upper/Lower buttons; players on the other level are faded.
+
+The map is the game's own radar image. The first time you open a map, its radar PNG and
+overview file (world coordinates) are downloaded once from a public copy of the CS2 overviews
+([2mlml/cs2-radar-images](https://github.com/2mlml/cs2-radar-images)) and cached. To use your own,
+put `<map>.png` and `<map>.txt` (e.g. `de_mirage.png`, `de_mirage.txt`) in the `radars` folder
+next to `settings.json`. If neither works, the app falls back to a map drawn from where players walked.
 The demo is read again when you open the replay, which takes a few seconds.
 
 ![Replay](docs/screenshot-replay.png)

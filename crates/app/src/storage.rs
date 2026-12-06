@@ -99,7 +99,7 @@ impl DemoSummary {
     }
 }
 
-fn app_dir(base: Option<PathBuf>) -> PathBuf {
+pub(crate) fn app_dir(base: Option<PathBuf>) -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir)
         .join("cs2-aim-tracker")
 }
