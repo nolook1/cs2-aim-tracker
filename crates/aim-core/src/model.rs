@@ -84,6 +84,9 @@ pub struct Kill {
     /// Killer was flashed.
     pub attacker_blind: bool,
     pub attacker_in_air: bool,
+    /// Map callouts (e.g. "BombsiteA") where the victim and killer were.
+    pub victim_place: String,
+    pub attacker_place: String,
 }
 
 /// A player being flashed.
@@ -190,10 +193,59 @@ pub struct MatchData {
     pub blinds: Vec<Blind>,
     pub rounds: Vec<Round>,
     /// Player positions and view angles for every tick of every live round.
-    pub frames: Vec<Frame>,
+    /// Shared so filtered copies of a match (e.g. one side only) are cheap.
+    #[serde(skip)]
+    pub frames: std::sync::Arc<Vec<Frame>>,
 }
 
 impl MatchData {
+    /// A copy with only events inside the given tick ranges (frames are shared).
+    pub fn only_ticks(&self, ranges: &[(u32, u32)]) -> MatchData {
+        let keep = |t: u32| ranges.iter().any(|&(a, b)| t >= a && t <= b);
+        MatchData {
+            map: self.map.clone(),
+            tick_rate: self.tick_rate,
+            score: self.score,
+            players: self.players.clone(),
+            shots: self
+                .shots
+                .iter()
+                .filter(|x| keep(x.tick))
+                .cloned()
+                .collect(),
+            hits: self.hits.iter().filter(|x| keep(x.tick)).cloned().collect(),
+            kills: self
+                .kills
+                .iter()
+                .filter(|x| keep(x.tick))
+                .cloned()
+                .collect(),
+            blinds: self
+                .blinds
+                .iter()
+                .filter(|x| keep(x.tick))
+                .cloned()
+                .collect(),
+            rounds: self
+                .rounds
+                .iter()
+                .filter(|r| keep(r.start_tick))
+                .cloned()
+                .collect(),
+            frames: self.frames.clone(),
+        }
+    }
+
+    /// Which side a player was on in each round: `(round, team)`.
+    pub fn side_in_round(&self, id: SteamId, round: &Round) -> Option<Team> {
+        let start = self.frames.partition_point(|f| f.tick < round.start_tick);
+        self.frames[start..]
+            .iter()
+            .take_while(|f| f.tick <= round.end_tick)
+            .find_map(|f| f.players.iter().find(|p| p.id == id).map(|p| p.team))
+            .filter(|t| *t != Team::Unknown)
+    }
+
     /// The frame for `tick`, or the closest earlier one if it's at most a few ticks old.
     pub fn frame_at(&self, tick: u32) -> Option<&Frame> {
         let i = self.frames.partition_point(|f| f.tick <= tick);

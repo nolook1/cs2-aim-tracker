@@ -113,6 +113,7 @@ pub fn insights(stats: &PlayerAimStats) -> Vec<Insight> {
     spray_dropoff(o, &mut out);
     weapon_comparison(stats, &mut out);
     advanced_insights(stats, &mut out);
+    side_insights(stats, &mut out);
 
     if o.accuracy.total < 50 {
         out.push(Insight {
@@ -277,6 +278,31 @@ fn advanced_insights(stats: &PlayerAimStats, out: &mut Vec<Insight>) {
         }
     }
 
+    let dt = &a.deaths_traded;
+    if dt.total >= 10 {
+        let p = dt.pct().unwrap_or(0.0);
+        if p < 25.0 {
+            push(out, Weakness, format!("Untraded deaths: only {p:.0}% of your deaths were traded (typical 25–40%)"),
+                "You often die where teammates can't punish your killer. Play closer to a teammate or let them see the same angle.");
+        } else if p >= 40.0 {
+            push(out, Strength, format!("Tradeable: {p:.0}% of your deaths were traded"),
+                "When you die, a teammate usually gets the kill back, so you're playing well with the team.");
+        }
+    }
+    if let Some((place, r)) = a
+        .deaths_by_place
+        .iter()
+        .filter(|(k, _)| !k.ends_with("|Unknown"))
+        .max_by_key(|(_, r)| r.total)
+    {
+        let total_deaths: u32 = a.deaths_by_place.values().map(|r| r.total).sum();
+        if r.total >= 4 && r.total * 100 >= total_deaths * 15 {
+            let (map, spot) = split_place(place);
+            push(out, Note, format!("Most deaths: {spot} on {map} ({} of {total_deaths})", r.total),
+                "You die here a lot. Try a different position or timing, or bring utility when you take this spot.");
+        }
+    }
+
     let (pre, flick) = (&a.preaim_accuracy, &a.flick_accuracy);
     let first_total = pre.total + a.adjust_accuracy.total + flick.total;
     if first_total >= 20 && flick.total >= 5 {
@@ -369,6 +395,78 @@ fn advanced_insights(stats: &PlayerAimStats, out: &mut Vec<Insight>) {
     }
 }
 
+/// Points out a big difference between T and CT side.
+fn side_insights(stats: &PlayerAimStats, out: &mut Vec<Insight>) {
+    let (Some(t), Some(ct)) = (&stats.t_side, &stats.ct_side) else {
+        return;
+    };
+    let (ta, ca) = (&t.overall.accuracy, &ct.overall.accuracy);
+    if ta.total < 80 || ca.total < 80 {
+        return;
+    }
+    let (Some(tp), Some(cp)) = (ta.pct(), ca.pct()) else {
+        return;
+    };
+    if (tp - cp).abs() >= 6.0 {
+        let (better, worse) = if tp > cp { ("T", "CT") } else { ("CT", "T") };
+        out.push(Insight {
+            kind: InsightKind::Note,
+            title: format!("Much better on {better} side: {:.0}% vs {:.0}% accuracy", tp.max(cp), tp.min(cp)),
+            detail: format!("Look at your {worse}-side fights: positions, holding angles vs peeking, and which weapons you use there."),
+        });
+    }
+}
+
+/// Splits a `map|Place` key into readable map and place names.
+pub fn split_place(key: &str) -> (String, String) {
+    let (map, place) = key.split_once('|').unwrap_or(("", key));
+    (pretty_map(map), pretty_place(place))
+}
+
+/// `de_mirage` → `Mirage`.
+pub fn pretty_map(map: &str) -> String {
+    let m = map.trim_start_matches("de_").trim_start_matches("cs_");
+    let mut chars = m.chars();
+    match chars.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Unknown map".into(),
+    }
+}
+
+/// `BombsiteA` → `Bombsite A`, `TopofMid` → `Top of Mid`, `CTSpawn` → `CT Spawn`.
+pub fn pretty_place(place: &str) -> String {
+    let chars: Vec<char> = place.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1);
+        let boundary = match prev {
+            None => true,
+            Some(p) => {
+                (ch.is_uppercase() && p.is_lowercase())
+                    // "CTSpawn": split before the last capital of an acronym.
+                    || (ch.is_uppercase() && p.is_uppercase() && next.is_some_and(|n| n.is_lowercase()))
+            }
+        };
+        if boundary || words.is_empty() {
+            words.push(String::new());
+        }
+        words.last_mut().unwrap().push(ch);
+    }
+    // Callouts glue "of" to the previous word ("Topof").
+    let mut out: Vec<String> = Vec::new();
+    for w in words {
+        match w.strip_suffix("of").filter(|r| r.len() > 1) {
+            Some(rest) => {
+                out.push(rest.to_string());
+                out.push("of".into());
+            }
+            None => out.push(w),
+        }
+    }
+    out.join(" ")
+}
+
 /// Display name for a weapon id, e.g. `ak47` → `AK-47`.
 pub fn pretty_weapon(w: &str) -> String {
     let s = match w {
@@ -409,4 +507,21 @@ pub fn pretty_weapon(w: &str) -> String {
         other => return other.to_uppercase(),
     };
     s.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_places() {
+        assert_eq!(pretty_place("BombsiteA"), "Bombsite A");
+        assert_eq!(pretty_place("TopofMid"), "Top of Mid");
+        assert_eq!(pretty_place("CTSpawn"), "CT Spawn");
+        assert_eq!(pretty_place("Middle"), "Middle");
+        assert_eq!(
+            split_place("de_ancient|SideEntrance"),
+            ("Ancient".into(), "Side Entrance".into())
+        );
+    }
 }

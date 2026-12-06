@@ -72,6 +72,36 @@ pub enum Scope {
     Faceit,
 }
 
+/// Which side's rounds to show.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    Both,
+    T,
+    Ct,
+}
+
+impl Side {
+    pub const ALL: [Side; 3] = [Side::Both, Side::T, Side::Ct];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Side::Both => "Both sides",
+            Side::T => "T side",
+            Side::Ct => "CT side",
+        }
+    }
+
+    /// The stats for this side out of a player's match stats.
+    pub fn pick(self, p: &PlayerAimStats) -> Option<&PlayerAimStats> {
+        match self {
+            Side::Both => Some(p),
+            Side::T => p.t_side.as_deref(),
+            Side::Ct => p.ct_side.as_deref(),
+        }
+    }
+}
+
 pub enum FaceitState {
     NotLinked,
     Loading,
@@ -129,6 +159,9 @@ pub struct AimApp {
     /// Number of demos being parsed in the background right now.
     running: usize,
     faceit: FaceitState,
+    /// Only show matches on this map ("de_mirage"), or all maps.
+    map_filter: Option<String>,
+    side: Side,
     nick_field: TextField,
     key_field: TextField,
 }
@@ -145,6 +178,8 @@ impl AimApp {
             scope: Scope::All,
             running: 0,
             faceit: FaceitState::NotLinked,
+            map_filter: None,
+            side: Side::Both,
             nick_field,
             key_field,
         };
@@ -358,6 +393,32 @@ impl AimApp {
         cx.notify();
     }
 
+    pub fn set_map_filter(&mut self, map: Option<String>, cx: &mut Context<Self>) {
+        self.map_filter = map;
+        cx.notify();
+    }
+
+    pub fn set_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.side = side;
+        cx.notify();
+    }
+
+    /// Maps of all analysed demos you played in, most played first.
+    pub fn maps_played(&self) -> Vec<String> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for s in self.demos.iter().filter_map(Demo::summary) {
+            if self.settings.me.is_some_and(|me| !s.has_player(me)) {
+                continue;
+            }
+            match counts.iter_mut().find(|(m, _)| *m == s.map) {
+                Some(c) => c.1 += 1,
+                None => counts.push((s.map.clone(), 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        counts.into_iter().map(|(m, _)| m).collect()
+    }
+
     pub fn set_me(&mut self, id: SteamId, cx: &mut Context<Self>) {
         self.settings.me = Some(id);
         self.save();
@@ -449,7 +510,8 @@ impl AimApp {
                     .demos_by_date()
                     .into_iter()
                     .filter_map(|i| self.demos[i].summary())
-                    .filter(|s| me.is_none_or(|id| s.has_player(id)));
+                    .filter(|s| me.is_none_or(|id| s.has_player(id)))
+                    .filter(|s| self.map_filter.as_ref().is_none_or(|m| &s.map == m));
                 match self.settings.last_n {
                     Some(n) => it.take(n as usize).collect(),
                     None => it.collect(),
@@ -487,6 +549,7 @@ impl AimApp {
         let mut total: Option<PlayerAimStats> = None;
         for s in self.summaries_in_scope() {
             if let Some(p) = s.players.iter().find(|p| p.steam_id == me) {
+                let Some(p) = self.side.pick(p) else { continue };
                 match &mut total {
                     Some(t) => t.merge(p),
                     None => total = Some(p.clone()),

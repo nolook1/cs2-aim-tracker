@@ -1,7 +1,7 @@
 //! Rendering for the main window.
 
 use aim_core::advanced::{AdvancedCounts, RANGE_LABELS};
-use aim_core::insights::pretty_weapon;
+use aim_core::insights::{pretty_weapon, split_place};
 use aim_core::metrics::SPRAY_BUCKETS;
 use aim_core::{insights, AimCounts, InsightKind, PlayerAimStats, Ratio};
 use gpui::{
@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::storage::{DemoSummary, Outcome};
-use crate::{AimApp, Demo, Scope, Status, RANGE_CHOICES};
+use crate::{AimApp, Demo, Scope, Side, Status, RANGE_CHOICES};
 
 pub(crate) mod color {
     pub const BG: u32 = 0x111318;
@@ -428,10 +428,65 @@ impl AimApp {
                     )
                     .children(range_picker),
             )
+            .when(!self.demos.is_empty(), |d| d.child(self.render_filters(cx)))
             .child(body)
             .when(self.my_stats().is_some(), |d| {
                 d.child(self.render_player_switch(cx))
             })
+    }
+
+    /// Map and side filter chips.
+    fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        fn chip(id: String, label: String, selected: bool) -> gpui::Stateful<Div> {
+            div()
+                .id(SharedString::from(id))
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(c(if selected {
+                    color::ACCENT
+                } else {
+                    color::BORDER
+                }))
+                .when(selected, |d| d.text_color(c(color::ACCENT)))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(color::PANEL_HOVER)))
+                .child(label)
+        }
+        let maps = (self.scope == Scope::All).then(|| {
+            let mut options: Vec<Option<String>> = vec![None];
+            options.extend(self.maps_played().into_iter().map(Some));
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(options.into_iter().map(|m| {
+                    let label = m.as_deref().map_or("All maps".to_string(), pretty_map);
+                    let selected = self.map_filter == m;
+                    chip(format!("map-{label}"), label, selected).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.set_map_filter(m.clone(), cx),
+                    ))
+                }))
+        });
+        let sides = div()
+            .flex()
+            .gap_1()
+            .children(Side::ALL.into_iter().map(|side| {
+                chip(
+                    format!("side-{}", side.label()),
+                    side.label().into(),
+                    self.side == side,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_side(side, cx)))
+            }));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_4()
+            .children(maps)
+            .child(sides)
     }
 
     fn player_chips(&self, cx: &mut Context<Self>) -> Div {
@@ -534,6 +589,7 @@ impl AimApp {
             .child(render_mechanics_cards(&stats.advanced))
             .child(render_insights(stats))
             .when_some(self.render_trends(), |d, t| d.child(t))
+            .child(render_trading(&stats.advanced))
             .child(render_movement(&stats.advanced))
             .child(render_duels(stats))
             .child(render_range_pressure(stats))
@@ -552,7 +608,7 @@ impl AimApp {
             .into_iter()
             .filter_map(|s| {
                 let p = s.players.iter().find(|p| p.steam_id == me)?;
-                Some((pretty_map(&s.map), p.clone()))
+                Some((pretty_map(&s.map), self.side.pick(p)?.clone()))
             })
             .collect();
         if series.len() < 2 {
@@ -764,6 +820,103 @@ pub(crate) fn note(text: &str) -> impl IntoElement {
         .text_xs()
         .text_color(c(color::MUTED))
         .child(text.to_string())
+}
+
+fn render_trading(a: &AdvancedCounts) -> impl IntoElement {
+    let mut deaths: Vec<(&String, &Ratio)> = a
+        .deaths_by_place
+        .iter()
+        .filter(|(k, _)| !k.ends_with("|Unknown"))
+        .collect();
+    deaths.sort_by_key(|(_, r)| std::cmp::Reverse(r.total));
+    let mut kills: Vec<(&String, &u32)> = a
+        .kills_by_place
+        .iter()
+        .filter(|(k, _)| !k.ends_with("|Unknown"))
+        .collect();
+    kills.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    let multi_map = a
+        .deaths_by_place
+        .keys()
+        .chain(a.kills_by_place.keys())
+        .filter_map(|k| k.split_once('|').map(|x| x.0))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    let place_name = |key: &str| {
+        let (map, place) = split_place(key);
+        if multi_map {
+            format!("{place} ({map})")
+        } else {
+            place
+        }
+    };
+
+    let max_deaths = deaths.first().map_or(1, |d| d.1.total).max(1);
+    let death_rows = deaths.iter().take(8).map(|(k, r)| {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_1()
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex_none()
+                    .truncate()
+                    .child(place_name(k)),
+            )
+            .child(
+                div().flex_1().h(px(10.)).child(
+                    div()
+                        .h_full()
+                        .rounded_sm()
+                        .bg(c(color::BAD))
+                        .w(gpui::relative(r.total as f32 / max_deaths as f32)),
+                ),
+            )
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .child(format!("{} deaths · {} traded", r.total, pct_text(r))),
+            )
+    });
+    let kill_spots = kills
+        .iter()
+        .take(6)
+        .map(|(k, n)| format!("{} ({n})", place_name(k)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    section("Trading and positions").child(
+        panel()
+            .flex()
+            .flex_col()
+            .child(ratio_bar("Your deaths traded", &a.deaths_traded, color::GOOD))
+            .child(ratio_bar("Teammates you traded", &a.trades_made, color::GOOD))
+            .child(
+                div()
+                    .pt_3()
+                    .pb_1()
+                    .text_color(c(color::MUTED))
+                    .child("Where you die most"),
+            )
+            .children(death_rows)
+            .when(!kill_spots.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pt_3()
+                        .child(div().text_color(c(color::MUTED)).child("Where you get kills"))
+                        .child(div().pt_1().child(kill_spots)),
+                )
+            })
+            .child(note(
+                "A death is traded when a teammate kills your killer within 3 s. \"Teammates you traded\" counts teammate deaths while you were alive.",
+            )),
+    )
 }
 
 fn render_movement(a: &AdvancedCounts) -> impl IntoElement {

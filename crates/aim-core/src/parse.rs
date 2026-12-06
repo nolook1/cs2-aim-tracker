@@ -89,7 +89,7 @@ pub fn parse_demo_bytes(bytes: &[u8]) -> Result<MatchData> {
         kills: c.kills,
         blinds: c.blinds,
         rounds: c.rounds,
-        frames: c.frames,
+        frames: std::sync::Arc::new(c.frames),
     })
 }
 
@@ -223,6 +223,8 @@ impl Collector {
                     noscope: get_bool(ge, "noscope").unwrap_or(false),
                     attacker_blind: get_bool(ge, "attackerblind").unwrap_or(false),
                     attacker_in_air: get_bool(ge, "attackerinair").unwrap_or(false),
+                    victim_place: place_of(ctx, ge, "userid"),
+                    attacker_place: place_of(ctx, ge, "attacker"),
                 });
             }
             "player_blind" => {
@@ -345,6 +347,18 @@ impl Collector {
             self.score = Some(score);
         }
     }
+}
+
+/// The map callout (e.g. "BombsiteA") where the player in an event's slot is.
+fn place_of(ctx: &Context, ge: &GameEvent, key: &str) -> String {
+    (|| {
+        let slot = get_i32(ge, key)?;
+        let controller = ctx.entities().get_by_index(slot as usize + 1).ok()?;
+        let handle: usize = prop(controller, "m_hPlayerPawn")?;
+        let pawn = ctx.entities().get_by_handle(handle).ok()?;
+        prop::<String>(pawn, "m_szLastPlaceName")
+    })()
+    .unwrap_or_default()
 }
 
 /// Source 2 stores positions as a 512-unit grid cell plus an offset inside it.

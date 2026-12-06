@@ -23,6 +23,9 @@ with plain-language strengths and weaknesses. Everything runs locally.
 | Under pressure | Accuracy after taking damage, while flashed, and in the air |
 | Special kills | Wallbangs, through smoke, no-scopes, while flashed, in the air |
 | Trends | The key numbers per match, oldest to newest, in the "All matches" view |
+| Trading | Share of your deaths a teammate traded within 3 s, and share of teammates' deaths you traded |
+| Where you die | Map callouts where you die most, and how often those deaths were traded |
+| Map and side filters | In "All matches", narrow every number to one map and/or to T side or CT side |
 
 Everything is also split by weapon where it makes sense. Warmup and bots are ignored.
 "Came into view" uses the game's own line-of-sight flag (the one the radar uses), so it is the

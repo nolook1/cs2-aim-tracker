@@ -5,6 +5,8 @@
 //! here), so the "first contact" moments below are approximations and the
 //! app labels them that way.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::metrics::Ratio;
@@ -104,6 +106,15 @@ pub struct AdvancedCounts {
     pub hurt_accuracy: Ratio,
     pub airborne_accuracy: Ratio,
 
+    /// Your deaths where a teammate killed your killer within 3 s (`hits` = traded).
+    pub deaths_traded: Ratio,
+    /// Teammate deaths (while you were alive) that you traded within 3 s.
+    pub trades_made: Ratio,
+    /// Deaths per map callout, keyed `map|place` (`hits` = traded).
+    pub deaths_by_place: BTreeMap<String, Ratio>,
+    /// Kills per map callout where you stood, keyed `map|place`.
+    pub kills_by_place: BTreeMap<String, u32>,
+
     pub wallbang_kills: u32,
     pub smoke_kills: u32,
     pub noscope_kills: u32,
@@ -134,6 +145,14 @@ impl AdvancedCounts {
         self.flashed_accuracy.merge(&o.flashed_accuracy);
         self.hurt_accuracy.merge(&o.hurt_accuracy);
         self.airborne_accuracy.merge(&o.airborne_accuracy);
+        self.deaths_traded.merge(&o.deaths_traded);
+        self.trades_made.merge(&o.trades_made);
+        for (k, v) in &o.deaths_by_place {
+            self.deaths_by_place.entry(k.clone()).or_default().merge(v);
+        }
+        for (k, v) in &o.kills_by_place {
+            *self.kills_by_place.entry(k.clone()).or_default() += v;
+        }
         self.wallbang_kills += o.wallbang_kills;
         self.smoke_kills += o.smoke_kills;
         self.noscope_kills += o.noscope_kills;
@@ -169,6 +188,8 @@ impl AdvancedCounts {
 
 /// Window for the flick measurement.
 const FLICK_SECS: f32 = 0.15;
+/// A death counts as traded if the killer dies within this time.
+const TRADE_SECS: f32 = 3.0;
 /// Hits on the same enemy closer together than this belong to one fight.
 const ENGAGEMENT_GAP_SECS: f32 = 5.0;
 /// How far back we look for the enemy entering view.
@@ -435,6 +456,59 @@ pub fn analyze_player(data: &MatchData, me: SteamId, info: &ShotInfo) -> Advance
                 out.bullets_per_kill_sum += bullets;
                 out.bullets_per_kill_n += 1;
             }
+        }
+    }
+
+    // --- Trades and where you die ---
+    let window = ticks(TRADE_SECS);
+    let team_of = |id: SteamId, tick: u32| -> Option<Team> {
+        (0..=64u32).find_map(|back| {
+            let t = tick.checked_sub(back)?;
+            data.state_at(t, id).map(|s| s.team)
+        })
+    };
+    let my_team = |tick: u32| team_of(me, tick);
+    let key = |place: &str| {
+        let place = if place.is_empty() { "Unknown" } else { place };
+        format!("{}|{}", data.map, place)
+    };
+    for k in &data.kills {
+        if k.victim == me {
+            let Some(team) = my_team(k.tick) else {
+                continue;
+            };
+            let traded = data.kills.iter().any(|t| {
+                t.victim == k.attacker
+                    && t.tick >= k.tick
+                    && t.tick - k.tick <= window
+                    && t.attacker != me
+                    && team_of(t.attacker, t.tick) == Some(team)
+            });
+            out.deaths_traded.add(traded);
+            out.deaths_by_place
+                .entry(key(&k.victim_place))
+                .or_default()
+                .add(traded);
+        } else if k.attacker == me {
+            *out.kills_by_place
+                .entry(key(&k.attacker_place))
+                .or_default() += 1;
+        } else if data.state_at(k.tick, me).is_some() {
+            // A teammate died while you were alive: did you trade them?
+            let (Some(team), Some(victim_team)) = (my_team(k.tick), team_of(k.victim, k.tick))
+            else {
+                continue;
+            };
+            if team != victim_team {
+                continue;
+            }
+            let traded = data.kills.iter().any(|t| {
+                t.attacker == me
+                    && t.victim == k.attacker
+                    && t.tick >= k.tick
+                    && t.tick - k.tick <= window
+            });
+            out.trades_made.add(traded);
         }
     }
 
