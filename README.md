@@ -39,6 +39,21 @@ to rough "average player" ranges in `crates/aim-core/src/insights.rs`; tune them
    to add every demo in a folder, or drop files and folders on the window.
 3. Pick yourself from the list of players once; the app remembers it.
 
+### FACEIT and auto-import
+
+Open **FACEIT & auto-import** in the sidebar:
+
+- **Watched folders:** new `.dem`, `.dem.zst` and `.dem.gz` files in these folders are added
+  automatically (checked every 10 s). Your Downloads folder (and CS2's replays folder, if found)
+  are watched by default. Demos you remove with × are not re-added.
+- **FACEIT account:** enter your nickname and a free Data API key (developers.faceit.com → create an
+  app → API Keys → Client-side key). The app lists your last 20 FACEIT matches with score and result,
+  and marks which demos you already have. **Get demo** opens the match room; click *Watch demo* there,
+  and the downloaded file is picked up from Downloads automatically.
+
+Fully automatic downloads aren't possible without FACEIT's separate Downloads API, which needs an
+approved application ([docs](https://docs.faceit.com/getting-started/Guides/download-api)).
+
 Demos are parsed two at a time (a second or two each) and the results are cached, so reopening is instant.
 
 The sidebar lists matches newest first as **map · score**, with a **W / L / T** badge from your side's

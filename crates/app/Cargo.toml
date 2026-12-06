@@ -14,3 +14,4 @@ gpui = "0.2.2"
 dirs = "6"
 env_logger = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = "3"

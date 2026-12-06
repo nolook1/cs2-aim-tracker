@@ -1,6 +1,8 @@
 //! CS2 Aim Tracker: a small desktop app that reads your CS2 demos and shows
 //! how you aim, with plain-language strengths and weaknesses.
 
+mod faceit;
+mod faceit_ui;
 mod storage;
 mod ui;
 
@@ -9,8 +11,8 @@ use std::sync::Arc;
 
 use aim_core::{PlayerAimStats, SteamId};
 use gpui::{
-    px, size, App, AppContext, Application, Bounds, Context, PathPromptOptions, TitlebarOptions,
-    WindowBounds, WindowOptions,
+    px, size, App, AppContext, Application, Bounds, Context, FocusHandle, KeyDownEvent,
+    PathPromptOptions, TitlebarOptions, WindowBounds, WindowOptions,
 };
 
 use chrono::{DateTime, Local};
@@ -21,6 +23,9 @@ const PARSER_STACK_SIZE: usize = 64 * 1024 * 1024;
 /// How many demos are parsed at the same time. Each one can use a few hundred
 /// MB of memory while it's being read, so this stays small.
 const MAX_PARALLEL: usize = 2;
+
+/// How often watched folders are checked for new demos.
+const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Choices for the "All matches" range. `None` means every match.
 pub const RANGE_CHOICES: [Option<u32>; 4] = [Some(10), Some(20), Some(30), None];
@@ -63,6 +68,58 @@ pub enum Scope {
     All,
     /// One demo, by index into `demos`.
     Demo(usize),
+    /// FACEIT account and watched folders.
+    Faceit,
+}
+
+pub enum FaceitState {
+    NotLinked,
+    Loading,
+    Loaded {
+        profile: faceit::Profile,
+        matches: Vec<faceit::FaceitMatch>,
+    },
+    Failed(String),
+}
+
+/// A minimal single-line text box (typing, backspace, paste).
+pub struct TextField {
+    pub text: String,
+    pub focus: FocusHandle,
+    pub secret: bool,
+}
+
+impl TextField {
+    fn new(text: String, secret: bool, cx: &mut Context<AimApp>) -> Self {
+        Self {
+            text,
+            focus: cx.focus_handle(),
+            secret,
+        }
+    }
+
+    /// Applies a key press; returns true if Enter was pressed.
+    pub fn handle_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<AimApp>) -> bool {
+        let k = &ev.keystroke;
+        match k.key.as_str() {
+            "enter" => return true,
+            "backspace" => {
+                self.text.pop();
+            }
+            "v" if k.modifiers.secondary() => {
+                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.text.push_str(t.trim());
+                }
+            }
+            _ if !k.modifiers.control && !k.modifiers.platform => {
+                if let Some(ch) = &k.key_char {
+                    self.text.extend(ch.chars().filter(|c| !c.is_control()));
+                }
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 pub struct AimApp {
@@ -71,25 +128,150 @@ pub struct AimApp {
     scope: Scope,
     /// Number of demos being parsed in the background right now.
     running: usize,
+    faceit: FaceitState,
+    nick_field: TextField,
+    key_field: TextField,
 }
 
 impl AimApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let settings = storage::load_settings();
         let demos = settings.demos.iter().cloned().map(Demo::new).collect();
+        let nick_field = TextField::new(settings.faceit.nickname.clone(), false, cx);
+        let key_field = TextField::new(settings.faceit.api_key.clone(), true, cx);
         let mut app = Self {
             settings,
             demos,
             scope: Scope::All,
             running: 0,
+            faceit: FaceitState::NotLinked,
+            nick_field,
+            key_field,
         };
+        if !app.settings.faceit.nickname.is_empty() {
+            app.refresh_faceit(cx);
+        }
         // Files or folders passed on the command line (or via "Open with") are added too.
         let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
         if !args.is_empty() {
             app.add_paths(args, cx);
         }
         app.analyze_next(cx);
+        app.start_folder_watcher(cx);
         app
+    }
+
+    /// Every few seconds, adds demos that appeared in the watched folders
+    /// (e.g. a FACEIT demo you just downloaded).
+    fn start_folder_watcher(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            let Ok((folders, known, ignored)) = this.update(cx, |this, _| {
+                (
+                    this.settings.watch_folders(),
+                    this.demos
+                        .iter()
+                        .map(|d| d.path.clone())
+                        .collect::<Vec<_>>(),
+                    this.settings.ignored.clone(),
+                )
+            }) else {
+                return;
+            };
+            let found = cx
+                .background_executor()
+                .spawn(async move { storage::new_demos_in(&folders, &known, &ignored) })
+                .await;
+            if !found.is_empty()
+                && this
+                    .update(cx, |this, cx| this.add_paths(found, cx))
+                    .is_err()
+            {
+                return;
+            }
+            cx.background_executor().timer(WATCH_INTERVAL).await;
+        })
+        .detach();
+    }
+
+    /// Saves the nickname and key from the form and loads the match list.
+    pub fn link_faceit(&mut self, cx: &mut Context<Self>) {
+        self.settings.faceit.nickname = self.nick_field.text.trim().to_string();
+        self.settings.faceit.api_key = self.key_field.text.trim().to_string();
+        self.save();
+        self.refresh_faceit(cx);
+    }
+
+    pub fn unlink_faceit(&mut self, cx: &mut Context<Self>) {
+        self.settings.faceit = Default::default();
+        self.nick_field.text.clear();
+        self.key_field.text.clear();
+        self.faceit = FaceitState::NotLinked;
+        self.save();
+        cx.notify();
+    }
+
+    pub fn refresh_faceit(&mut self, cx: &mut Context<Self>) {
+        let (nick, key) = (
+            self.settings.faceit.nickname.clone(),
+            self.settings.faceit.api_key.clone(),
+        );
+        self.faceit = FaceitState::Loading;
+        cx.notify();
+        let job = cx
+            .background_executor()
+            .spawn(async move { faceit::fetch(&nick, &key) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.faceit = match result {
+                    Ok((profile, matches)) => FaceitState::Loaded { profile, matches },
+                    Err(e) => FaceitState::Failed(format!("{e:#}")),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether a FACEIT match's demo is already in the app (FACEIT names
+    /// demo files after the match id).
+    pub fn has_faceit_demo(&self, match_id: &str) -> Option<&Demo> {
+        self.demos.iter().find(|d| d.file_name.contains(match_id))
+    }
+
+    pub fn add_watch_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Watch folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                this.update(cx, |this, cx| {
+                    let mut folders = this.settings.watch_folders();
+                    for p in paths {
+                        if !folders.contains(&p) {
+                            folders.push(p);
+                        }
+                    }
+                    this.settings.watch_folders = Some(folders);
+                    this.save();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn remove_watch_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let mut folders = self.settings.watch_folders();
+        folders.retain(|f| f != folder);
+        self.settings.watch_folders = Some(folders);
+        self.save();
+        cx.notify();
     }
 
     pub fn me(&self) -> Option<SteamId> {
@@ -138,6 +320,7 @@ impl AimApp {
             if !storage::is_demo_path(&p) || self.demos.iter().any(|d| d.path == p) {
                 continue;
             }
+            self.settings.ignored.retain(|i| i != &p);
             self.demos.push(Demo::new(p));
             added = true;
         }
@@ -152,7 +335,8 @@ impl AimApp {
         if ix >= self.demos.len() || matches!(self.demos[ix].status, Status::Analyzing) {
             return;
         }
-        self.demos.remove(ix);
+        let removed = self.demos.remove(ix);
+        self.settings.ignored.push(removed.path);
         self.scope = match self.scope {
             Scope::Demo(i) if i == ix => Scope::All,
             Scope::Demo(i) if i > ix => Scope::Demo(i - 1),
@@ -258,6 +442,7 @@ impl AimApp {
                 .and_then(Demo::summary)
                 .into_iter()
                 .collect(),
+            Scope::Faceit => Vec::new(),
             Scope::All => {
                 let me = self.settings.me;
                 let it = self

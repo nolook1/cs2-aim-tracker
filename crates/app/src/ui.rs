@@ -12,7 +12,7 @@ use gpui::{
 use crate::storage::{DemoSummary, Outcome};
 use crate::{AimApp, Demo, Scope, Status, RANGE_CHOICES};
 
-mod color {
+pub(crate) mod color {
     pub const BG: u32 = 0x111318;
     pub const PANEL: u32 = 0x1a1d24;
     pub const PANEL_HOVER: u32 = 0x232733;
@@ -25,7 +25,7 @@ mod color {
     pub const NOTE: u32 = 0x5b8def;
 }
 
-fn c(hex: u32) -> Rgba {
+pub(crate) fn c(hex: u32) -> Rgba {
     rgb(hex)
 }
 
@@ -42,6 +42,25 @@ fn pretty_map(map: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Field {
+    Nick,
+    Key,
+}
+
+pub(crate) fn button_owned(id: String, label: &str) -> gpui::Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(c(color::BORDER))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(color::PANEL_HOVER)))
+        .child(label.to_string())
+}
+
 fn range_label(n: Option<u32>) -> String {
     n.map_or("Every match".into(), |n| format!("Last {n}"))
 }
@@ -54,7 +73,7 @@ fn record_text(w: u32, l: u32, t: u32) -> String {
     }
 }
 
-fn outcome_badge(o: Outcome) -> (&'static str, u32) {
+pub(crate) fn outcome_badge(o: Outcome) -> (&'static str, u32) {
     match o {
         Outcome::Win => ("W", color::GOOD),
         Outcome::Loss => ("L", color::BAD),
@@ -68,7 +87,7 @@ fn date_text(d: &Demo) -> String {
         .unwrap_or_else(|| "Unknown date".into())
 }
 
-fn section(title: &str) -> Div {
+pub(crate) fn section(title: &str) -> Div {
     div().flex().flex_col().gap_3().child(
         div()
             .text_sm()
@@ -78,7 +97,7 @@ fn section(title: &str) -> Div {
     )
 }
 
-fn panel() -> Div {
+pub(crate) fn panel() -> Div {
     div()
         .bg(c(color::PANEL))
         .border_1()
@@ -88,7 +107,7 @@ fn panel() -> Div {
 }
 
 impl Render for AimApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("root")
             .flex()
@@ -100,7 +119,11 @@ impl Render for AimApp {
                 this.add_paths(paths.paths().to_vec(), cx);
             }))
             .child(self.render_sidebar(cx))
-            .child(self.render_main(cx))
+            .child(if self.scope == Scope::Faceit {
+                self.render_faceit(window, cx).into_any_element()
+            } else {
+                self.render_main(cx).into_any_element()
+            })
     }
 }
 
@@ -208,6 +231,7 @@ impl AimApp {
                     .px_2()
                     .pb_4()
                     .gap_1()
+                    .child(self.faceit_nav_item(cx))
                     .child(all_item)
                     .children(demo_items),
             )
@@ -334,6 +358,7 @@ impl AimApp {
                 },
                 None => (String::new(), String::new()),
             },
+            Scope::Faceit => (String::new(), String::new()),
         };
 
         let range_picker = (self.scope == Scope::All).then(|| {
@@ -733,7 +758,7 @@ fn ratio_bar(label: &str, r: &Ratio, col: u32) -> impl IntoElement {
         )
 }
 
-fn note(text: &str) -> impl IntoElement {
+pub(crate) fn note(text: &str) -> impl IntoElement {
     div()
         .pt_2()
         .text_xs()

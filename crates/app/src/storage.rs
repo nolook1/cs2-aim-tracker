@@ -21,6 +21,29 @@ pub struct Settings {
     /// How many recent matches "All matches" covers. `None` means every match.
     #[serde(default = "default_last_n")]
     pub last_n: Option<u32>,
+    /// Folders checked every few seconds for new demos. `None` = use the defaults.
+    #[serde(default)]
+    pub watch_folders: Option<Vec<PathBuf>>,
+    /// Demos you removed, so the folder watcher doesn't add them back.
+    #[serde(default)]
+    pub ignored: Vec<PathBuf>,
+    #[serde(default)]
+    pub faceit: FaceitSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FaceitSettings {
+    pub nickname: String,
+    /// Client-side or server-side key from developers.faceit.com.
+    pub api_key: String,
+}
+
+impl Settings {
+    pub fn watch_folders(&self) -> Vec<PathBuf> {
+        self.watch_folders
+            .clone()
+            .unwrap_or_else(default_watch_folders)
+    }
 }
 
 fn default_last_n() -> Option<u32> {
@@ -33,6 +56,9 @@ impl Default for Settings {
             me: None,
             demos: Vec::new(),
             last_n: default_last_n(),
+            watch_folders: None,
+            ignored: Vec::new(),
+            faceit: FaceitSettings::default(),
         }
     }
 }
@@ -131,8 +157,47 @@ pub fn demos_in_folder(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn is_demo_path(p: &Path) -> bool {
-    let name = p.to_string_lossy().to_lowercase();
-    p.is_file() && (name.ends_with(".dem") || name.ends_with(".dem.zst"))
+    p.is_file() && aim_core::is_demo_file_name(&p.to_string_lossy())
+}
+
+/// Folders watched for new demos when nothing is configured yet: your
+/// Downloads folder and CS2's own replays folder, if they exist.
+pub fn default_watch_folders() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    // `download_dir` can be unset on Linux without xdg-user-dirs; fall back to ~/Downloads.
+    if let Some(d) = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .filter(|d| d.is_dir())
+    {
+        v.push(d);
+    }
+    let replays = [
+        r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\replays",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .chain(dirs::data_dir().map(|d| {
+        d.join("Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/replays")
+    }));
+    v.extend(replays.filter(|p| p.is_dir()));
+    v
+}
+
+/// Demo files in the watched folders that finished downloading (not touched
+/// for a few seconds), are not already in the app, and weren't removed by you.
+pub fn new_demos_in(folders: &[PathBuf], known: &[PathBuf], ignored: &[PathBuf]) -> Vec<PathBuf> {
+    let settled = |p: &Path| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() >= 5)
+    };
+    folders
+        .iter()
+        .flat_map(|f| demos_in_folder(f))
+        .filter(|p| !known.contains(p) && !ignored.contains(p) && settled(p))
+        .collect()
 }
 
 /// Returns the analysed demo, from cache if possible. Slow on a cache miss: run off the UI thread.

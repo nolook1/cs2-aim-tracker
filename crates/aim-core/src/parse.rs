@@ -12,17 +12,37 @@ use crate::model::*;
 /// CS2 servers run at 64 ticks per second.
 const DEFAULT_TICK_RATE: f32 = 64.0;
 
-/// Parses a demo file from disk. Accepts plain `.dem` and zstd-compressed `.dem.zst`.
+/// Parses a demo file from disk. Accepts plain `.dem` and compressed
+/// `.dem.zst` / `.dem.gz` (how FACEIT and other sites serve them).
 pub fn parse_demo_file(path: impl AsRef<Path>) -> Result<MatchData> {
     let path = path.as_ref();
     let mut bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    if path
+    let ext = path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zst"))
-    {
-        bytes = zstd::decode_all(bytes.as_slice()).context("decompressing .zst demo")?;
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "zst" => {
+            bytes = zstd::decode_all(bytes.as_slice()).context("decompressing .zst demo")?;
+        }
+        "gz" => {
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(
+                &mut flate2::read::GzDecoder::new(bytes.as_slice()),
+                &mut out,
+            )
+            .context("decompressing .gz demo")?;
+            bytes = out;
+        }
+        _ => {}
     }
     parse_demo_bytes(&bytes)
+}
+
+/// True for file names the app can read: `.dem`, `.dem.zst`, `.dem.gz`.
+pub fn is_demo_file_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".dem") || n.ends_with(".dem.zst") || n.ends_with(".dem.gz")
 }
 
 /// Parses a demo already loaded into memory.
