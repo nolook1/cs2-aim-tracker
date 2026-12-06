@@ -1,0 +1,18 @@
+[package]
+name = "aim-core"
+description = "Parses CS2 demos and computes aim metrics"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+source2-demo = { version = "0.6", default-features = false, features = ["cs2"] }
+zstd = "0.13"
+flate2 = "1"
+
+[[bin]]
+name = "aim-cli"
+path = "src/bin/aim-cli.rs"

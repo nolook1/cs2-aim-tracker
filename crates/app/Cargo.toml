@@ -1,0 +1,19 @@
+[package]
+name = "cs2-aim-tracker"
+description = "Desktop app that shows CS2 aim stats from demo files"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+aim-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = "0.2.2"
+dirs = "6"
+env_logger = "0.11"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = "3"
+# Same version GPUI uses, for the replay map images.
+image = { version = "0.25", default-features = false, features = ["png"] }
