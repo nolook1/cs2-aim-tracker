@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/aim-core", "crates/app"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+aim-core = { path = "crates/aim-core" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# gpui 0.2.2 pulls in xattr 0.2.3, which no longer builds on Linux with
+# current libc. See patches/xattr/src/sys/mod.rs.
+[patch.crates-io]
+xattr = { path = "patches/xattr" }
