@@ -9,6 +9,7 @@ pub mod insights;
 pub mod metrics;
 pub mod model;
 pub mod parse;
+pub mod practice;
 
 pub use insights::{insights, Insight, InsightKind};
 pub use metrics::{analyze_match, AimCounts, PlayerAimStats, Ratio};
